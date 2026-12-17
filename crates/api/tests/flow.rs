@@ -1,0 +1,133 @@
+//! Проверка против маленького локального сервера: вход по коду, отказ 401,
+//! обновление токена, получение треков и ссылки на поток.
+
+use std::sync::{Arc, Mutex};
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use ym_api::{MusicApi, TrackRef, YandexApi};
+use ym_auth::{MemoryStore, OAuthClient, Session, Token, TokenStore};
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+async fn serve(log: Log) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let base = address.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let (log, base) = (log.clone(), base.clone());
+            tokio::spawn(async move {
+                let mut data = Vec::new();
+                let mut buf = [0u8; 4096];
+                // Читаем заголовки и тело по Content-Length.
+                let request = loop {
+                    let n = socket.read(&mut buf).await.unwrap();
+                    if n == 0 {
+                        return;
+                    }
+                    data.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&data).into_owned();
+                    let Some(end) = text.find("\r\n\r\n") else {
+                        continue;
+                    };
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")
+                            .and_then(|v| v.trim().parse::<usize>().ok()))
+                        .unwrap_or(0);
+                    if data.len() >= end + 4 + length {
+                        break text;
+                    }
+                };
+                let line = request.lines().next().unwrap().to_owned();
+                let token = request
+                    .lines()
+                    .find_map(|l| l.strip_prefix("authorization: OAuth "))
+                    .unwrap_or("-")
+                    .to_owned();
+                let body = request.split_once("\r\n\r\n").unwrap().1.to_owned();
+                log.lock().unwrap().push(format!("{line} | {token} | {body}"));
+                let (status, reply) = route(&base, &line, &token, &body);
+                let response = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+        }
+    });
+    address
+}
+
+fn route(base: &str, line: &str, token: &str, body: &str) -> (u16, String) {
+    let ok = |s: &str| (200, s.to_owned());
+    if line.starts_with("POST /token") {
+        return if body.contains("grant_type=refresh_token") {
+            ok(r#"{"access_token":"new","expires_in":31536000}"#)
+        } else {
+            (400, r#"{"error":"authorization_pending"}"#.into())
+        };
+    }
+    if line.starts_with("GET /info.xml") {
+        return ok("<download-info><host>cdn.test</host><path>/a/b</path><ts>1</ts><s>2</s></download-info>");
+    }
+    if token != "new" {
+        return (401, r#"{"error":{"name":"session-expired"}}"#.into());
+    }
+    if line.starts_with("GET /account/status") {
+        ok(r#"{"result":{"account":{"uid":42,"login":"me"},"plus":{"hasPlus":true}}}"#)
+    } else if line.starts_with("GET /users/42/likes/tracks") {
+        ok(r#"{"result":{"library":{"tracks":[{"id":"1","albumId":"2"},{"id":3}]}}}"#)
+    } else if line.starts_with("POST /tracks ") {
+        ok(r#"{"result":[{"id":"1","title":"One","albums":[{"id":2}]},{"id":3,"title":"Two"}]}"#)
+    } else if line.starts_with("GET /tracks/1/download-info") {
+        (200, format!(r#"{{"result":[{{"codec":"mp3","bitrateInKbps":320,"downloadInfoUrl":"{base}/info.xml"}}]}}"#))
+    } else {
+        (404, r#"{"error":{"message":"not found"}}"#.into())
+    }
+}
+
+#[tokio::test]
+async fn refreshes_token_and_reads_library() {
+    let log: Log = Log::default();
+    let base = serve(log.clone()).await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let store = Arc::new(MemoryStore::with(Token {
+        access_token: "old".into(),
+        refresh_token: Some("refresh-me".into()),
+        expires_at: u64::MAX,
+    }));
+    let session = Arc::new(Session::new(
+        OAuthClient::new(http.clone(), base.clone()),
+        store.clone(),
+    ));
+    let api = YandexApi::new(http, session.clone(), base);
+
+    let liked = api.liked().await.unwrap();
+    assert_eq!(liked.len(), 2);
+    assert_eq!(store.load().unwrap().unwrap().access_token, "new");
+    // Токен обновления не пропал, хотя сервер не прислал новый.
+    assert_eq!(store.load().unwrap().unwrap().refresh_token.as_deref(), Some("refresh-me"));
+
+    let tracks = api.tracks(&liked).await.unwrap();
+    assert_eq!(tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
+
+    let stream = api.stream("1").await.unwrap();
+    assert_eq!(stream.bitrate_kbps, 320);
+    assert!(stream.url.starts_with("http://cdn.test/get-mp3/"), "{}", stream.url);
+
+    assert!(api.set_like(&TrackRef { id: "1".into(), album_id: None }, true).await.is_err());
+
+    let log = log.lock().unwrap().join("\n");
+    assert!(log.contains("track-ids=1%3A2&track-ids=3&with-positions=false"), "{log}");
+    // Ссылку на поток запрашиваем без токена.
+    assert!(log.contains("GET /info.xml HTTP/1.1 | - |"), "{log}");
+
+    // Ожидание подтверждения кода — не ошибка.
+    assert!(matches!(
+        session.oauth().poll_once("code").await.unwrap(),
+        ym_auth::Poll::Pending
+    ));
+}

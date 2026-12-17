@@ -1,0 +1,43 @@
+name: Сборка Ноты для Windows
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Кэш сборки
+        uses: Swatinem/rust-cache@v2
+
+      # Тесты со звуком сами пропускаются, если на сервере нет звуковой карты.
+      - name: Тесты
+        run: cargo test --workspace
+
+      - name: Сборка nota.exe
+        run: cargo build --release -p ym-client
+
+      - name: Сохранить nota.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nota-windows
+          path: target/release/nota.exe
+
+      # При теге вида v0.1.0 exe прикладывается к релизу на странице репозитория.
+      - name: Выпустить релиз
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/release/nota.exe

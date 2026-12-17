@@ -1,0 +1,446 @@
+//! Реализация [`MusicApi`] для Яндекс Музыки. Адреса и форматы сверены с
+//! открытой библиотекой MarshalX/yandex-music-api.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use reqwest::{Method, StatusCode};
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use tokio::time::Instant;
+use ym_auth::Session;
+
+use crate::dto::*;
+use crate::{Account, ApiError, MusicApi, PlaylistInfo, Result, SearchResults, StreamInfo, Track, TrackRef};
+
+pub const API_URL: &str = "https://api.music.yandex.net";
+
+const CLIENT_HEADER: &str = "YandexMusicAndroid/24023621";
+/// Пауза между запросами, чтобы не нагружать сервер и не получить блокировку.
+const MIN_GAP: Duration = Duration::from_millis(120);
+const RETRIES: u32 = 2;
+/// Подпись ссылки на поток: так же, как это делает официальный клиент.
+const SIGN_SALT: &str = "XGRlBW9FXlekgbPrRHuSiA";
+
+type Params<'a> = [(&'a str, String)];
+
+pub struct YandexApi {
+    http: reqwest::Client,
+    session: Arc<Session>,
+    base: String,
+    next_slot: tokio::sync::Mutex<Instant>,
+    /// (токен, uid): uid перестаёт действовать при смене аккаунта.
+    uid: tokio::sync::Mutex<Option<(String, u64)>>,
+}
+
+impl YandexApi {
+    pub fn new(http: reqwest::Client, session: Arc<Session>, base: impl Into<String>) -> Self {
+        Self {
+            http,
+            session,
+            base: base.into(),
+            next_slot: tokio::sync::Mutex::new(Instant::now()),
+            uid: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// `https` для настоящего сервера; `http` бывает только в тестах.
+    fn scheme(&self) -> &str {
+        if self.base.starts_with("http://") {
+            "http"
+        } else {
+            "https"
+        }
+    }
+
+    async fn throttle(&self) {
+        let mut slot = self.next_slot.lock().await;
+        tokio::time::sleep_until(*slot).await;
+        *slot = Instant::now() + MIN_GAP;
+    }
+
+    /// Запрос к API с токеном, повторами и однократным обновлением токена.
+    /// Возвращает содержимое поля `result`.
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        query: &Params<'_>,
+        form: Option<&Params<'_>>,
+    ) -> Result<Value> {
+        let url = format!("{}{path}", self.base);
+        let mut token = self.session.access_token().await?;
+        let mut refreshed = false;
+        let mut attempt = 0;
+        loop {
+            self.throttle().await;
+            let mut request = self
+                .http
+                .request(method.clone(), &url)
+                .header("Authorization", format!("OAuth {token}"))
+                .header("X-Yandex-Music-Client", CLIENT_HEADER)
+                .header("Accept-Language", "ru");
+            if !query.is_empty() {
+                request = request.query(query);
+            }
+            if let Some(form) = form {
+                request = request.form(form);
+            }
+
+            let response = match request.send().await {
+                Ok(r) => r,
+                Err(e) if attempt < RETRIES && method == Method::GET => {
+                    tracing::warn!("повтор {path}: {e}");
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_secs(u64::from(attempt))).await;
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let status = response.status();
+            if status == StatusCode::UNAUTHORIZED {
+                if refreshed {
+                    return Err(ApiError::Unauthorized);
+                }
+                token = self.session.refresh_after_unauthorized(&token).await?;
+                refreshed = true;
+                continue;
+            }
+            let busy = status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
+            if busy && attempt < RETRIES {
+                attempt += 1;
+                tokio::time::sleep(Duration::from_secs(u64::from(attempt) * 2)).await;
+                continue;
+            }
+            let body = response.bytes().await?;
+            if !status.is_success() {
+                return Err(ApiError::Status {
+                    status: status.as_u16(),
+                    message: error_message(&body),
+                });
+            }
+            let mut json: Value =
+                serde_json::from_slice(&body).map_err(|e| ApiError::Decode(e.to_string()))?;
+            return Ok(match json.get_mut("result") {
+                Some(result) => result.take(),
+                None => json,
+            });
+        }
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str, query: &Params<'_>) -> Result<T> {
+        decode(self.call(Method::GET, path, query, None).await?)
+    }
+
+    async fn post<T: DeserializeOwned>(&self, path: &str, form: &Params<'_>) -> Result<T> {
+        decode(self.call(Method::POST, path, &[], Some(form)).await?)
+    }
+
+    async fn uid(&self) -> Result<u64> {
+        let token = self.session.access_token().await?;
+        if let Some((cached_token, uid)) = &*self.uid.lock().await {
+            if *cached_token == token {
+                return Ok(*uid);
+            }
+        }
+        Ok(self.account().await?.uid)
+    }
+
+    fn track_list(&self, values: Vec<Value>) -> Vec<Track> {
+        lenient::<TrackDto>(values)
+            .into_iter()
+            .map(|t| t.into_model(self.scheme()))
+            .collect()
+    }
+
+    /// Ссылка подписана и токена не требует, поэтому сначала идём без него.
+    async fn fetch_download_xml(&self, url: &str) -> Result<String> {
+        let mut response = self.http.get(url).send().await?;
+        let denied = matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        );
+        // Токен отдаём только серверам Яндекса.
+        if denied && is_yandex_url(url) {
+            let token = self.session.access_token().await?;
+            response = self
+                .http
+                .get(url)
+                .header("Authorization", format!("OAuth {token}"))
+                .send()
+                .await?;
+        }
+        if !response.status().is_success() {
+            return Err(ApiError::Status {
+                status: response.status().as_u16(),
+                message: "не удалось получить ссылку на поток".into(),
+            });
+        }
+        Ok(response.text().await?)
+    }
+}
+
+fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
+    serde_json::from_value(value).map_err(|e| ApiError::Decode(e.to_string()))
+}
+
+fn error_message(body: &[u8]) -> String {
+    let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let error = &json["error"];
+    error["message"]
+        .as_str()
+        .or_else(|| error["name"].as_str())
+        .or_else(|| error.as_str())
+        .unwrap_or("без описания")
+        .to_owned()
+}
+
+fn is_yandex_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.host_str().is_some_and(|h| {
+                [".yandex.net", ".yandex.ru"]
+                    .iter()
+                    .any(|suffix| h.ends_with(suffix))
+            })
+    })
+}
+
+fn xml_tag<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+    let start = xml.find(&format!("<{tag}>"))? + tag.len() + 2;
+    let end = xml[start..].find(&format!("</{tag}>"))? + start;
+    Some(&xml[start..end])
+}
+
+/// Собирает ссылку на mp3 из XML с полями host, path, ts, s.
+fn direct_link(scheme: &str, xml: &str) -> Result<String> {
+    let field = |tag| xml_tag(xml, tag).ok_or_else(|| ApiError::Decode(format!("нет поля {tag}")));
+    let (host, path, ts, s) = (field("host")?, field("path")?, field("ts")?, field("s")?);
+    let tail = path
+        .strip_prefix('/')
+        .ok_or_else(|| ApiError::Decode("странный путь к файлу".into()))?;
+    let sign = md5::compute(format!("{SIGN_SALT}{tail}{s}"));
+    Ok(format!("{scheme}://{host}/get-mp3/{sign:x}/{ts}{path}"))
+}
+
+/// Лучший mp3: полный трек важнее отрывка, дальше — больший битрейт.
+fn best_mp3(infos: Vec<DownloadInfoDto>) -> Option<DownloadInfoDto> {
+    infos
+        .into_iter()
+        .filter(|i| i.codec == "mp3")
+        .max_by_key(|i| (!i.preview, i.bitrate_in_kbps))
+}
+
+#[async_trait]
+impl MusicApi for YandexApi {
+    async fn account(&self) -> Result<Account> {
+        let status: StatusDto = self.get("/account/status", &[]).await?;
+        // Без действующего входа сервер отвечает 200, но без uid.
+        let uid = status.account.uid.ok_or(ApiError::Unauthorized)?;
+        let token = self.session.access_token().await?;
+        *self.uid.lock().await = Some((token, uid));
+        Ok(Account {
+            uid,
+            login: status
+                .account
+                .display_name
+                .or(status.account.login)
+                .unwrap_or_else(|| uid.to_string()),
+            has_plus: status.plus.and_then(|p| p.has_plus).unwrap_or(false),
+        })
+    }
+
+    async fn search(&self, query: &str) -> Result<SearchResults> {
+        let found: SearchDto = self
+            .get(
+                "/search",
+                &[
+                    ("text", query.to_owned()),
+                    ("type", "all".to_owned()),
+                    ("page", "0".to_owned()),
+                    ("nocorrect", "false".to_owned()),
+                ],
+            )
+            .await?;
+        let scheme = self.scheme();
+        Ok(SearchResults {
+            tracks: self.track_list(found.tracks.unwrap_or_default().results),
+            albums: lenient::<AlbumDto>(found.albums.unwrap_or_default().results)
+                .into_iter()
+                .map(|a| a.into_model(scheme))
+                .collect(),
+            artists: lenient::<ArtistDto>(found.artists.unwrap_or_default().results)
+                .into_iter()
+                .map(|a| a.into_model(scheme))
+                .collect(),
+        })
+    }
+
+    async fn liked(&self) -> Result<Vec<TrackRef>> {
+        let uid = self.uid().await?;
+        let likes: LikesDto = self
+            .get(
+                &format!("/users/{uid}/likes/tracks"),
+                &[("if-modified-since-revision", "0".to_owned())],
+            )
+            .await?;
+        Ok(lenient::<TrackShortDto>(likes.library.tracks)
+            .iter()
+            .map(TrackShortDto::to_ref)
+            .collect())
+    }
+
+    async fn tracks(&self, refs: &[TrackRef]) -> Result<Vec<Track>> {
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut form: Vec<(&str, String)> = refs.iter().map(|r| ("track-ids", r.key())).collect();
+        form.push(("with-positions", "false".to_owned()));
+        let values: Vec<Value> = self.post("/tracks", &form).await?;
+        Ok(self.track_list(values))
+    }
+
+    async fn playlists(&self) -> Result<Vec<PlaylistInfo>> {
+        let uid = self.uid().await?;
+        let values: Vec<Value> = self.get(&format!("/users/{uid}/playlists/list"), &[]).await?;
+        Ok(lenient::<PlaylistDto>(values)
+            .into_iter()
+            .map(|p| p.into_info(uid))
+            .collect())
+    }
+
+    async fn playlist_tracks(&self, owner: u64, kind: u64) -> Result<Vec<Track>> {
+        let playlist: PlaylistDto = self
+            .get(&format!("/users/{owner}/playlists/{kind}"), &[])
+            .await?;
+        let items: Vec<TrackShortDto> = lenient(playlist.tracks);
+        // Обычно треки приходят целиком, но бывает, что только номера.
+        if items.iter().all(|i| i.track.is_some()) {
+            Ok(self.track_list(items.into_iter().filter_map(|i| i.track).collect()))
+        } else {
+            let refs: Vec<TrackRef> = items.iter().map(TrackShortDto::to_ref).collect();
+            let mut tracks = Vec::with_capacity(refs.len());
+            for chunk in refs.chunks(200) {
+                tracks.extend(self.tracks(chunk).await?);
+            }
+            Ok(tracks)
+        }
+    }
+
+    async fn album_tracks(&self, album_id: &str) -> Result<Vec<Track>> {
+        let album: AlbumTracksDto = self
+            .get(&format!("/albums/{album_id}/with-tracks"), &[])
+            .await?;
+        Ok(self.track_list(album.volumes.into_iter().flatten().collect()))
+    }
+
+    async fn artist_tracks(&self, artist_id: &str) -> Result<Vec<Track>> {
+        let mut page: Value = self
+            .get(
+                &format!("/artists/{artist_id}/tracks"),
+                &[("page", "0".to_owned()), ("page-size", "100".to_owned())],
+            )
+            .await?;
+        let values: Vec<Value> = decode(page["tracks"].take())?;
+        Ok(self.track_list(values))
+    }
+
+    async fn set_like(&self, track: &TrackRef, liked: bool) -> Result<()> {
+        let uid = self.uid().await?;
+        let action = if liked { "add-multiple" } else { "remove" };
+        let _: Value = self
+            .post(
+                &format!("/users/{uid}/likes/tracks/{action}"),
+                &[("track-ids", track.key())],
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn stream(&self, track_id: &str) -> Result<StreamInfo> {
+        let values: Vec<Value> = self
+            .get(&format!("/tracks/{track_id}/download-info"), &[])
+            .await?;
+        let info = best_mp3(lenient(values)).ok_or(ApiError::NoStream)?;
+        let url = if info.direct {
+            info.download_info_url
+        } else {
+            let xml = self.fetch_download_xml(&info.download_info_url).await?;
+            direct_link(self.scheme(), &xml)?
+        };
+        Ok(StreamInfo {
+            url,
+            bitrate_kbps: info.bitrate_in_kbps,
+            preview: info.preview,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn signs_direct_link() {
+        let xml = "<?xml version=\"1.0\"?><download-info><host>s1.example.net</host>\
+                   <path>/rmusic/abc</path><ts>0005f</ts><region>-1</region><s>deadbeef</s></download-info>";
+        // Подпись посчитана отдельно через hashlib в Python.
+        assert_eq!(
+            direct_link("https", xml).unwrap(),
+            "https://s1.example.net/get-mp3/95cd5ceba72fed3875fc62d06e9a219e/0005f/rmusic/abc"
+        );
+        assert!(direct_link("https", "<download-info></download-info>").is_err());
+    }
+
+    fn info(codec: &str, bitrate: u32, preview: bool) -> DownloadInfoDto {
+        DownloadInfoDto {
+            codec: codec.into(),
+            bitrate_in_kbps: bitrate,
+            preview,
+            download_info_url: String::new(),
+            direct: false,
+        }
+    }
+
+    #[test]
+    fn prefers_full_track_then_bitrate() {
+        let best = best_mp3(vec![
+            info("mp3", 320, true),
+            info("aac", 512, false),
+            info("mp3", 192, false),
+            info("mp3", 128, false),
+        ])
+        .unwrap();
+        assert_eq!((best.bitrate_in_kbps, best.preview), (192, false));
+        assert!(best_mp3(vec![info("aac", 192, false)]).is_none());
+    }
+
+    #[test]
+    fn reads_tracks_with_mixed_id_types_and_skips_broken() {
+        let values = vec![
+            json!({"id": "101", "title": "A", "artists": [{"id": 7, "name": "X"}],
+                   "albums": [{"id": 9, "title": "Al", "coverUri": "h/c/%%"}], "durationMs": 1000}),
+            json!({"id": 102, "title": "B", "available": false, "version": "Remix"}),
+            json!({"title": "без id"}),
+        ];
+        let tracks: Vec<Track> = lenient::<TrackDto>(values)
+            .into_iter()
+            .map(|t| t.into_model("https"))
+            .collect();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].cover.as_deref(), Some("https://h/c/%%"));
+        assert_eq!(tracks[0].as_ref().key(), "101:9");
+        assert_eq!(tracks[1].id, "102");
+        assert!(!tracks[1].available);
+    }
+
+    #[test]
+    fn token_goes_only_to_yandex() {
+        assert!(is_yandex_url("https://storage.mds.yandex.net/x"));
+        assert!(!is_yandex_url("http://storage.mds.yandex.net/x"));
+        assert!(!is_yandex_url("https://yandex.net.example.com/x"));
+        assert!(!is_yandex_url("https://evilyandex.net/x"));
+    }
+}

@@ -1,0 +1,219 @@
+//! Списки: треки (с виртуальной прокруткой) и строки альбомов, исполнителей, плейлистов.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
+use eframe::egui::{self, pos2, vec2, Color32, FontId, Galley, Painter, Rect, Response, Sense, Ui};
+use ym_api::Track;
+
+use crate::app::Action;
+use crate::covers::Covers;
+use crate::{icons, theme, widgets};
+
+pub const ROW_H: f32 = 56.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ListMode {
+    /// Обычный список: двойной щелчок запускает список с этого трека.
+    Normal,
+    /// Очередь воспроизведения: щелчок переходит к треку, строку можно убрать.
+    Queue { current: usize },
+}
+
+pub struct ListCtx<'a> {
+    pub covers: &'a mut Covers,
+    pub liked: &'a HashSet<String>,
+    pub current: Option<&'a str>,
+    pub playing: bool,
+    pub actions: &'a mut Vec<Action>,
+}
+
+/// Текст в одну строку с многоточием, если не помещается.
+pub fn fit(painter: &Painter, text: &str, font: FontId, color: Color32, max_width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = TextWrapping::truncate_at_width(max_width.max(1.0));
+    painter.layout_job(job)
+}
+
+pub fn track_list(ui: &mut Ui, lc: &mut ListCtx, key: &str, tracks: &Arc<Vec<Track>>, mode: ListMode) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    egui::ScrollArea::vertical()
+        .id_salt(key)
+        .auto_shrink([false, false])
+        .show_rows(ui, ROW_H, tracks.len(), |ui, range| {
+            for index in range {
+                track_row(ui, lc, tracks, index, mode);
+            }
+        });
+}
+
+fn track_row(ui: &mut Ui, lc: &mut ListCtx, tracks: &Arc<Vec<Track>>, index: usize, mode: ListMode) {
+    let track = &tracks[index];
+    let width = ui.available_width();
+    let (rect, row) = ui.allocate_exact_size(vec2(width, ROW_H), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let is_current = match mode {
+        ListMode::Queue { current } => current == index,
+        ListMode::Normal => lc.current == Some(track.id.as_str()),
+    };
+    let playable = track.available;
+    let hovered = row.contains_pointer();
+    let painter = ui.painter_at(rect);
+    if is_current {
+        painter.rect_filled(rect, 10.0, theme::SELECTED);
+    } else if hovered {
+        painter.rect_filled(rect, 10.0, theme::HOVER);
+    }
+
+    // Обложка с кнопкой «играть» поверх.
+    let cover_rect = Rect::from_min_size(rect.left_center() + vec2(10.0, -20.0), vec2(40.0, 40.0));
+    let texture = track.cover.as_deref().and_then(|url| lc.covers.get(url, 100));
+    widgets::cover(ui, cover_rect, texture, 6.0);
+    let cover_hit = ui.interact(cover_rect, row.id.with("cover"), Sense::click());
+    if (hovered || is_current) && playable {
+        painter.rect_filled(cover_rect, 6.0, Color32::from_black_alpha(150));
+        if is_current && lc.playing {
+            icons::pause(&painter, cover_rect.center(), 17.0, Color32::WHITE);
+        } else {
+            icons::play(&painter, cover_rect.center(), 16.0, Color32::WHITE);
+        }
+    }
+
+    // Правый край: длительность и сердечко.
+    let weak = if playable { theme::TEXT_WEAK } else { theme::TEXT_FAINT };
+    let duration = painter.layout_no_wrap(theme::duration(track.duration_ms), FontId::proportional(13.5), weak);
+    let duration_x = rect.right() - 16.0 - duration.size().x;
+    painter.galley(pos2(duration_x, rect.center().y - duration.size().y / 2.0), duration, weak);
+    let heart_rect = Rect::from_center_size(pos2(rect.right() - 16.0 - 46.0 - 18.0, rect.center().y), vec2(34.0, 34.0));
+    let is_liked = lc.liked.contains(&track.id);
+    let heart_hit = ui.interact(heart_rect, row.id.with("like"), Sense::click());
+    if is_liked || hovered || is_current {
+        let color = if is_liked {
+            theme::HEART
+        } else if heart_hit.hovered() {
+            theme::TEXT
+        } else {
+            theme::TEXT_WEAK
+        };
+        icons::heart(&painter, heart_rect.center(), 19.0, color, is_liked);
+    }
+
+    // Название, исполнитель и альбом.
+    let text_left = cover_rect.right() + 14.0;
+    let right_block = 16.0 + 46.0 + 40.0;
+    let show_album = width >= 860.0;
+    let album_w = if show_album { (width - 90.0 - right_block) * 0.3 } else { 0.0 };
+    let album_x = rect.right() - right_block - album_w;
+    let text_right = if show_album { album_x - 16.0 } else { rect.right() - right_block - 8.0 };
+    let max_w = (text_right - text_left).max(40.0);
+
+    let title_color = if !playable {
+        theme::TEXT_FAINT
+    } else if is_current {
+        theme::ACCENT
+    } else {
+        theme::TEXT
+    };
+    let font = FontId::proportional(15.0);
+    let mut job = LayoutJob::default();
+    job.append(&track.title, 0.0, TextFormat::simple(font.clone(), title_color));
+    if let Some(version) = &track.version {
+        job.append(&format!(" {version}"), 0.0, TextFormat::simple(font, weak));
+    }
+    job.wrap = TextWrapping::truncate_at_width(max_w);
+    let title = painter.layout_job(job);
+    let artist = fit(&painter, &track.artist_line(), FontId::proportional(13.0), weak, max_w);
+    let block_h = title.size().y + artist.size().y + 2.0;
+    let top = rect.center().y - block_h / 2.0;
+    let artist_y = top + title.size().y + 2.0;
+    painter.galley(pos2(text_left, top), title, title_color);
+    painter.galley(pos2(text_left, artist_y), artist, weak);
+    if show_album {
+        if let Some(album) = &track.album {
+            let galley = fit(&painter, &album.title, FontId::proportional(13.5), weak, album_w);
+            painter.galley(pos2(album_x, rect.center().y - galley.size().y / 2.0), galley, weak);
+        }
+    }
+
+    // Действия.
+    let index_action = |actions: &mut Vec<Action>| match mode {
+        ListMode::Normal => actions.push(Action::Play { tracks: tracks.to_vec(), start: index }),
+        ListMode::Queue { .. } => actions.push(Action::Jump(index)),
+    };
+    if heart_hit.clicked() {
+        lc.actions.push(Action::Like { track: track.clone(), liked: !is_liked });
+    } else if playable && (row.double_clicked() || (mode != ListMode::Normal && row.clicked())) {
+        index_action(lc.actions);
+    } else if playable && cover_hit.clicked() {
+        if is_current && matches!(mode, ListMode::Normal) {
+            lc.actions.push(Action::Toggle);
+        } else {
+            index_action(lc.actions);
+        }
+    }
+    row.context_menu(|ui| {
+        if playable {
+            if ui.button("Играть следом").clicked() {
+                lc.actions.push(Action::AddNext(track.clone()));
+                ui.close();
+            }
+            if ui.button("Добавить в конец очереди").clicked() {
+                lc.actions.push(Action::AddLast(track.clone()));
+                ui.close();
+            }
+        }
+        if let Some(album) = &track.album {
+            if ui.button("Открыть альбом").clicked() {
+                lc.actions.push(Action::OpenAlbum { id: album.id.clone(), title: album.title.clone(), cover: track.cover.clone() });
+                ui.close();
+            }
+        }
+        if let Some(artist) = track.artists.first() {
+            if ui.button(format!("Исполнитель: {}", artist.name)).clicked() {
+                lc.actions.push(Action::OpenArtist { id: artist.id.clone(), name: artist.name.clone() });
+                ui.close();
+            }
+        }
+        if let ListMode::Queue { current } = mode {
+            if index != current && ui.button("Убрать из очереди").clicked() {
+                lc.actions.push(Action::RemoveFromQueue(index));
+                ui.close();
+            }
+        }
+    });
+}
+
+/// Строка альбома, исполнителя или плейлиста с обложкой слева.
+pub fn entity_row(
+    ui: &mut Ui,
+    covers: &mut Covers,
+    cover: Option<&str>,
+    round: bool,
+    title: &str,
+    subtitle: &str,
+) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 68.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter_at(rect);
+        if response.hovered() {
+            painter.rect_filled(rect, 10.0, theme::HOVER);
+        }
+        let cover_rect = Rect::from_min_size(rect.left_center() + vec2(10.0, -26.0), vec2(52.0, 52.0));
+        let texture = cover.and_then(|url| covers.get(url, 100));
+        let radius = if round { 26.0 } else { 7.0 };
+        widgets::cover(ui, cover_rect, texture, radius);
+        let left = cover_rect.right() + 14.0;
+        let max_w = (rect.right() - left - 16.0).max(40.0);
+        let title = fit(&painter, title, FontId::proportional(15.5), theme::TEXT, max_w);
+        let subtitle = fit(&painter, subtitle, FontId::proportional(13.0), theme::TEXT_WEAK, max_w);
+        let top = rect.center().y - (title.size().y + subtitle.size().y + 3.0) / 2.0;
+        let sub_y = top + title.size().y + 3.0;
+        painter.galley(pos2(left, top), title, theme::TEXT);
+        painter.galley(pos2(left, sub_y), subtitle, theme::TEXT_WEAK);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
