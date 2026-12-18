@@ -15,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use ym_api::{
     Account, AlbumInfo, AlbumRef, ApiError, ArtistInfo, ArtistRef, MusicApi, PlaylistInfo, SearchResults,
-    StreamInfo, Track, TrackRef,
+    StreamInfo, Track, TrackRef, WaveBatch, WaveEvent, WaveSettings,
 };
 use ym_auth::{MemoryStore, OAuthClient, Session, Token, TokenStore};
 
@@ -108,6 +108,8 @@ struct DemoApi {
     albums: Vec<AlbumInfo>,
     artists: Vec<ArtistInfo>,
     liked: Mutex<Vec<String>>,
+    wave_batches: AtomicUsize,
+    wave_settings: Mutex<WaveSettings>,
 }
 
 impl DemoApi {
@@ -115,7 +117,7 @@ impl DemoApi {
         let artist_refs: Vec<ArtistRef> = ARTISTS
             .iter()
             .enumerate()
-            .map(|(i, name)| ArtistRef { id: format!("r{}", i + 1), name: (*name).to_owned() })
+            .map(|(i, name)| ArtistRef { id: format!("r{}", i + 1), name: (*name).to_owned(), cover: Some(format!("{base}/cover/{}/%%", 10 + i)) })
             .collect();
         let main_artist = |album: usize| (album * 3 + 1) % artist_refs.len();
 
@@ -173,6 +175,8 @@ impl DemoApi {
             albums,
             artists,
             liked: Mutex::new(LIKED.iter().map(|s| (*s).to_owned()).collect()),
+            wave_batches: AtomicUsize::new(0),
+            wave_settings: Mutex::new(WaveSettings::default()),
         }
     }
 
@@ -282,6 +286,27 @@ impl MusicApi for DemoApi {
         Ok(())
     }
 
+    async fn wave_settings(&self, _: &str, settings: &WaveSettings) -> ApiResult<()> {
+        pause().await;
+        *self.wave_settings.lock().unwrap() = settings.clone();
+        Ok(())
+    }
+
+    async fn wave_tracks(&self, _: &str, after: Option<&str>) -> ApiResult<WaveBatch> {
+        pause().await;
+        // Каждая порция — пять доступных треков, со сдвигом, чтобы волна не повторялась сразу.
+        let n = self.wave_batches.fetch_add(1, Ordering::Relaxed);
+        let pool: Vec<&Track> = self.tracks.iter().filter(|t| t.available && t.id != PREVIEW_ONLY).collect();
+        let start = (n * 5 + usize::from(after.is_some()) * 2) % pool.len();
+        let tracks = (0..5).map(|i| pool[(start + i * 3) % pool.len()].clone()).collect();
+        Ok(WaveBatch { tracks, batch_id: format!("demo-batch-{n}") })
+    }
+
+    async fn wave_feedback(&self, _: &str, batch_id: &str, event: &WaveEvent) -> ApiResult<()> {
+        tracing::debug!(batch_id, ?event, "демо: отчёт волны");
+        Ok(())
+    }
+
     async fn stream(&self, track_id: &str) -> ApiResult<StreamInfo> {
         pause().await;
         match self.find(track_id) {
@@ -384,7 +409,7 @@ async fn read_request(socket: &mut TcpStream) -> Option<String> {
     }
 }
 
-/// Обложка: разноцветный градиент с кольцом. `spec` — `номер/РАЗМЕРxРАЗМЕР`.
+/// Обложка: разноцветный градиент. `spec` — `номер/РАЗМЕРxРАЗМЕР`.
 fn cover(spec: &str) -> Vec<u8> {
     let mut parts = spec.split('/');
     let number: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
@@ -399,9 +424,7 @@ fn cover(spec: &str) -> Vec<u8> {
         let (fx, fy) = (x as f32 / size as f32, y as f32 / size as f32);
         let t = (fx + fy) / 2.0;
         let (r, g, b) = hsv(hue + 50.0 * t, 0.6, 0.9 - 0.5 * t);
-        let d = ((fx - 0.5).powi(2) + (fy - 0.5).powi(2)).sqrt();
-        let ring = if (0.17..0.22).contains(&d) { 0.35 } else { 0.0 };
-        let mix = |c: f32| ((c + (1.0 - c) * ring) * 255.0) as u8;
+        let mix = |c: f32| (c * 255.0) as u8;
         image::Rgba([mix(r), mix(g), mix(b), 255])
     });
     let mut out = Vec::new();

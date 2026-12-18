@@ -194,6 +194,24 @@ impl PlatformHooks for WindowsHooks {
         self.commands.try_iter().collect()
     }
 
+    fn can_pick_image(&self) -> bool {
+        true
+    }
+
+    fn pick_image(&mut self, done: Box<dyn FnOnce(Option<std::path::PathBuf>) + Send>) {
+        // Окно выбора файла блокирует поток, поэтому живёт на своём.
+        let spawned = std::thread::Builder::new().name("pick-image".into()).spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Выберите картинку или GIF")
+                .add_filter("Картинки и GIF", &["png", "jpg", "jpeg", "gif", "webp", "bmp"])
+                .pick_file();
+            done(picked);
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("окно выбора файла не открылось: {e}");
+        }
+    }
+
     fn player_changed(&mut self, state: &PlayerState) {
         if let Some(tray) = &self.tray {
             let tip = match &state.track {

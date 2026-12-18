@@ -33,6 +33,7 @@ image.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
+rfd = { version = "0.18", default-features = false }
 souvlaki = "0.9"
 tray-icon = { version = "0.28", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
