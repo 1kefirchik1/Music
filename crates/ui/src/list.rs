@@ -11,7 +11,7 @@ use crate::app::Action;
 use crate::covers::Covers;
 use crate::{icons, theme, widgets};
 
-pub const ROW_H: f32 = 56.0;
+pub const ROW_H: f32 = 60.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ListMode {
@@ -63,14 +63,14 @@ fn track_row(ui: &mut Ui, lc: &mut ListCtx, tracks: &Arc<Vec<Track>>, index: usi
     let hovered = row.contains_pointer();
     let painter = ui.painter_at(rect);
     if is_current {
-        painter.rect_filled(rect, 10.0, theme::SELECTED);
+        painter.rect_filled(rect, theme::r(10.0), theme::selected());
     } else if hovered {
-        painter.rect_filled(rect, 10.0, theme::HOVER);
+        painter.rect_filled(rect, theme::r(10.0), theme::hover());
     }
 
     // Обложка с кнопкой «играть» поверх.
-    let cover_rect = Rect::from_min_size(rect.left_center() + vec2(10.0, -20.0), vec2(40.0, 40.0));
-    let texture = track.cover.as_deref().and_then(|url| lc.covers.get(url, 100));
+    let cover_rect = Rect::from_min_size(rect.left_center() + vec2(10.0, -22.0), vec2(44.0, 44.0));
+    let texture = track.cover.as_deref().and_then(|url| lc.covers.get(url, 200));
     widgets::cover(ui, cover_rect, texture, 6.0);
     let cover_hit = ui.interact(cover_rect, row.id.with("cover"), Sense::click());
     if (hovered || is_current) && playable {
@@ -83,7 +83,7 @@ fn track_row(ui: &mut Ui, lc: &mut ListCtx, tracks: &Arc<Vec<Track>>, index: usi
     }
 
     // Правый край: длительность и сердечко.
-    let weak = if playable { theme::TEXT_WEAK } else { theme::TEXT_FAINT };
+    let weak = if playable { theme::text_weak() } else { theme::text_faint() };
     let duration = painter.layout_no_wrap(theme::duration(track.duration_ms), FontId::proportional(13.5), weak);
     let duration_x = rect.right() - 16.0 - duration.size().x;
     painter.galley(pos2(duration_x, rect.center().y - duration.size().y / 2.0), duration, weak);
@@ -92,11 +92,11 @@ fn track_row(ui: &mut Ui, lc: &mut ListCtx, tracks: &Arc<Vec<Track>>, index: usi
     let heart_hit = ui.interact(heart_rect, row.id.with("like"), Sense::click());
     if is_liked || hovered || is_current {
         let color = if is_liked {
-            theme::HEART
+            theme::heart()
         } else if heart_hit.hovered() {
-            theme::TEXT
+            theme::text()
         } else {
-            theme::TEXT_WEAK
+            theme::text_weak()
         };
         icons::heart(&painter, heart_rect.center(), 19.0, color, is_liked);
     }
@@ -111,11 +111,11 @@ fn track_row(ui: &mut Ui, lc: &mut ListCtx, tracks: &Arc<Vec<Track>>, index: usi
     let max_w = (text_right - text_left).max(40.0);
 
     let title_color = if !playable {
-        theme::TEXT_FAINT
+        theme::text_faint()
     } else if is_current {
-        theme::ACCENT
+        theme::accent()
     } else {
-        theme::TEXT
+        theme::text()
     };
     let font = FontId::proportional(15.0);
     let mut job = LayoutJob::default();
@@ -173,7 +173,7 @@ fn track_row(ui: &mut Ui, lc: &mut ListCtx, tracks: &Arc<Vec<Track>>, index: usi
         }
         if let Some(artist) = track.artists.first() {
             if ui.button(format!("Исполнитель: {}", artist.name)).clicked() {
-                lc.actions.push(Action::OpenArtist { id: artist.id.clone(), name: artist.name.clone() });
+                lc.actions.push(Action::OpenArtist { id: artist.id.clone(), name: artist.name.clone(), cover: artist.cover.clone() });
                 ui.close();
             }
         }
@@ -200,20 +200,20 @@ pub fn entity_row(
     if ui.is_rect_visible(rect) {
         let painter = ui.painter_at(rect);
         if response.hovered() {
-            painter.rect_filled(rect, 10.0, theme::HOVER);
+            painter.rect_filled(rect, theme::r(10.0), theme::hover());
         }
         let cover_rect = Rect::from_min_size(rect.left_center() + vec2(10.0, -26.0), vec2(52.0, 52.0));
-        let texture = cover.and_then(|url| covers.get(url, 100));
+        let texture = cover.and_then(|url| covers.get(url, 200));
         let radius = if round { 26.0 } else { 7.0 };
         widgets::cover(ui, cover_rect, texture, radius);
         let left = cover_rect.right() + 14.0;
         let max_w = (rect.right() - left - 16.0).max(40.0);
-        let title = fit(&painter, title, FontId::proportional(15.5), theme::TEXT, max_w);
-        let subtitle = fit(&painter, subtitle, FontId::proportional(13.0), theme::TEXT_WEAK, max_w);
+        let title = fit(&painter, title, FontId::proportional(15.5), theme::text(), max_w);
+        let subtitle = fit(&painter, subtitle, FontId::proportional(13.0), theme::text_weak(), max_w);
         let top = rect.center().y - (title.size().y + subtitle.size().y + 3.0) / 2.0;
         let sub_y = top + title.size().y + 3.0;
-        painter.galley(pos2(left, top), title, theme::TEXT);
-        painter.galley(pos2(left, sub_y), subtitle, theme::TEXT_WEAK);
+        painter.galley(pos2(left, top), title, theme::text());
+        painter.galley(pos2(left, sub_y), subtitle, theme::text_weak());
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

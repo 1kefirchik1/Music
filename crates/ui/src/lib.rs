@@ -3,12 +3,18 @@
 mod app;
 mod covers;
 mod hooks;
+mod icon_assets;
 mod icons;
 mod list;
+mod media;
+mod now;
 mod player_bar;
+mod profile;
 mod settings;
 mod theme;
+mod transfer;
 mod views;
+mod wave;
 mod widgets;
 
 use eframe::egui;
@@ -17,6 +23,7 @@ use ym_player::{Observer, PlayerState, Repeat, Status};
 pub use app::{NotaApp, Services};
 pub use hooks::{NoHooks, PlatformHooks, WindowCommand};
 pub use settings::Settings;
+pub use theme::Style;
 
 pub const APP_NAME: &str = "Нота";
 

@@ -2,6 +2,7 @@
 //! поэтому при изменениях на стороне Яндекса чинить нужно только этот крейт.
 
 mod dto;
+pub mod import;
 mod models;
 mod yandex;
 
@@ -24,6 +25,8 @@ pub enum ApiError {
     Decode(String),
     #[error("трек недоступен для прослушивания")]
     NoStream,
+    #[error("это не поддерживается")]
+    Unsupported,
 }
 
 pub type Result<T> = std::result::Result<T, ApiError>;
@@ -43,4 +46,27 @@ pub trait MusicApi: Send + Sync {
     async fn set_like(&self, track: &TrackRef, liked: bool) -> Result<()>;
     /// Временная ссылка на поток. Живёт около минуты.
     async fn stream(&self, track_id: &str) -> Result<StreamInfo>;
+
+    /// Создаёт пустой личный плейлист.
+    async fn create_playlist(&self, _title: &str) -> Result<PlaylistInfo> {
+        Err(ApiError::Unsupported)
+    }
+    /// Дописывает треки в конец плейлиста.
+    async fn playlist_add(&self, _owner: u64, _kind: u64, _tracks: &[TrackRef]) -> Result<()> {
+        Err(ApiError::Unsupported)
+    }
+    /// Ставит «Нравится» сразу многим трекам.
+    async fn like_many(&self, tracks: &[TrackRef]) -> Result<()> {
+        for track in tracks {
+            self.set_like(track, true).await?;
+        }
+        Ok(())
+    }
+
+    /// Сохраняет настройки станции (настроение, новизна, язык).
+    async fn wave_settings(&self, station: &str, settings: &WaveSettings) -> Result<()>;
+    /// Следующая порция треков станции. `after` — трек, который только что был.
+    async fn wave_tracks(&self, station: &str, after: Option<&str>) -> Result<WaveBatch>;
+    /// Сообщает станции, что случилось с треком.
+    async fn wave_feedback(&self, station: &str, batch_id: &str, event: &WaveEvent) -> Result<()>;
 }

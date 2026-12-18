@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-use ym_api::{MusicApi, TrackRef, YandexApi};
+use ym_api::{MusicApi, TrackRef, WaveEvent, WaveSettings, YandexApi, WAVE_STATION};
 use ym_auth::{MemoryStore, OAuthClient, Session, Token, TokenStore};
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -84,6 +84,24 @@ fn route(base: &str, line: &str, token: &str, body: &str) -> (u16, String) {
         ok(r#"{"result":[{"id":"1","title":"One","albums":[{"id":2}]},{"id":3,"title":"Two"}]}"#)
     } else if line.starts_with("GET /tracks/1/download-info") {
         (200, format!(r#"{{"result":[{{"codec":"mp3","bitrateInKbps":320,"downloadInfoUrl":"{base}/info.xml"}}]}}"#))
+    } else if line.starts_with("GET /rotor/station/user:onyourwave/tracks") {
+        ok(r#"{"result":{"batchId":"b1.7","sequence":[{"type":"track","track":{"id":"10","title":"W1"},"liked":false},{"type":"track","track":{"id":"11","title":"W2"}}]}}"#)
+    } else if line.starts_with("GET /search?") {
+        if line.contains("Paper") {
+            ok(r#"{"result":{"tracks":{"results":[{"id":"7","title":"Paper Moons","artists":[{"id":1,"name":"Lumen Hall"}],"albums":[{"id":70}]}]}}}"#)
+        } else {
+            ok(r#"{"result":{"tracks":{"results":[]}}}"#)
+        }
+    } else if line.starts_with("POST /users/42/playlists/create") {
+        ok(r#"{"result":{"kind":9,"uid":42,"title":"Дорога","trackCount":0,"revision":1}}"#)
+    } else if line.starts_with("GET /users/42/playlists/9") {
+        ok(r#"{"result":{"kind":9,"uid":42,"revision":1,"trackCount":0}}"#)
+    } else if line.starts_with("POST /users/42/playlists/9/change") {
+        ok(r#"{"result":{"kind":9,"revision":2}}"#)
+    } else if line.starts_with("POST /users/42/likes/tracks/add-multiple") {
+        ok(r#"{"result":{"revision":5}}"#)
+    } else if line.starts_with("POST /rotor/station/user:onyourwave/") {
+        ok(r#"{"result":"ok"}"#)
     } else {
         (404, r#"{"error":{"message":"not found"}}"#.into())
     }
@@ -118,7 +136,8 @@ async fn refreshes_token_and_reads_library() {
     assert_eq!(stream.bitrate_kbps, 320);
     assert!(stream.url.starts_with("http://cdn.test/get-mp3/"), "{}", stream.url);
 
-    assert!(api.set_like(&TrackRef { id: "1".into(), album_id: None }, true).await.is_err());
+    // Маршрута «убрать» в тестовом сервере нет: ошибка сервера доходит до вызывающего.
+    assert!(api.set_like(&TrackRef { id: "1".into(), album_id: None }, false).await.is_err());
 
     let log = log.lock().unwrap().join("\n");
     assert!(log.contains("track-ids=1%3A2&track-ids=3&with-positions=false"), "{log}");
@@ -130,4 +149,80 @@ async fn refreshes_token_and_reads_library() {
         session.oauth().poll_once("code").await.unwrap(),
         ym_auth::Poll::Pending
     ));
+}
+
+#[tokio::test]
+async fn wave_requests_match_the_official_client() {
+    let log: Log = Log::default();
+    let base = serve(log.clone()).await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let store = Arc::new(MemoryStore::with(Token {
+        access_token: "new".into(),
+        refresh_token: None,
+        expires_at: u64::MAX,
+    }));
+    let session = Arc::new(Session::new(OAuthClient::new(http.clone(), base.clone()), store));
+    let api = YandexApi::new(http, session, base);
+
+    let settings = WaveSettings { mood: "calm".into(), ..WaveSettings::default() };
+    api.wave_settings(WAVE_STATION, &settings).await.unwrap();
+    let first = api.wave_tracks(WAVE_STATION, None).await.unwrap();
+    assert_eq!(first.batch_id, "b1.7");
+    assert_eq!(first.tracks.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["W1", "W2"]);
+    api.wave_tracks(WAVE_STATION, Some("11")).await.unwrap();
+    api.wave_feedback(WAVE_STATION, "b1.7", &WaveEvent::TrackStarted { track_id: "10".into() })
+        .await
+        .unwrap();
+    api.wave_feedback(WAVE_STATION, "b1.7", &WaveEvent::Skip { track_id: "10".into(), seconds: 12.34 })
+        .await
+        .unwrap();
+
+    let log = log.lock().unwrap().join("\n");
+    assert!(log.contains(r#""moodEnergy":"calm""#) && log.contains(r#""language":"any""#), "{log}");
+    assert!(log.contains("/tracks?settings2=True "), "{log}");
+    assert!(log.contains("/tracks?queue=11 "), "{log}");
+    assert!(log.contains("/feedback?batch-id=b1.7 "), "{log}");
+    assert!(log.contains(r#""type":"trackStarted""#) && log.contains(r#""trackId":"10""#), "{log}");
+    assert!(log.contains(r#""type":"skip""#) && log.contains(r#""totalPlayedSeconds":12.3"#), "{log}");
+}
+
+#[tokio::test]
+async fn import_builds_a_playlist() {
+    use std::sync::atomic::AtomicBool;
+    use ym_api::import::{self, Options, Progress, Wanted, WantedList};
+
+    let log: Log = Log::default();
+    let base = serve(log.clone()).await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let store = Arc::new(MemoryStore::with(Token {
+        access_token: "new".into(),
+        refresh_token: None,
+        expires_at: u64::MAX,
+    }));
+    let session = Arc::new(Session::new(OAuthClient::new(http.clone(), base.clone()), store));
+    let api = YandexApi::new(http, session, base);
+
+    let list = WantedList {
+        name: "Дорога".into(),
+        tracks: vec![
+            Wanted { title: "Paper Moons".into(), artist: "Lumen Hall".into() },
+            Wanted { title: "Nothing Here".into(), artist: "Nobody".into() },
+        ],
+    };
+    let mut steps = Vec::new();
+    let report = import::run(&api, &list, &Options { like: true }, &AtomicBool::new(false), &mut |p| {
+        steps.push(matches!(p, Progress::Writing))
+    })
+    .await
+    .unwrap();
+    assert_eq!((report.found, report.liked), (1, 1));
+    assert_eq!(report.missing, ["Nobody — Nothing Here"]);
+    assert_eq!(report.playlist.unwrap().kind, 9);
+    assert_eq!(steps.last(), Some(&true));
+
+    let log = log.lock().unwrap().join("\n");
+    assert!(log.contains("title=%D0%94") && log.contains("visibility=private"), "{log}");
+    assert!(log.contains("kind=9&revision=1&diff="), "{log}");
+    assert!(log.contains("%22albumId%22%3A%2270%22") && log.contains("%22at%22%3A0"), "{log}");
+    assert!(log.contains("track-ids=7%3A70"), "{log}");
 }

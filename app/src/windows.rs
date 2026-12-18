@@ -212,6 +212,23 @@ impl PlatformHooks for WindowsHooks {
         }
     }
 
+    fn can_pick_file(&self) -> bool {
+        true
+    }
+
+    fn pick_list_file(&mut self, done: Box<dyn FnOnce(Option<std::path::PathBuf>) + Send>) {
+        let spawned = std::thread::Builder::new().name("pick-list".into()).spawn(move || {
+            let picked = rfd::FileDialog::new()
+                .set_title("Выберите файл со списком треков")
+                .add_filter("Списки треков", &["json", "csv", "txt"])
+                .pick_file();
+            done(picked);
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("окно выбора файла не открылось: {e}");
+        }
+    }
+
     fn player_changed(&mut self, state: &PlayerState) {
         if let Some(tray) = &self.tray {
             let tip = match &state.track {

@@ -20,14 +20,14 @@ pub fn icon_button(
         let hovered = response.hovered();
         if hovered {
             ui.painter()
-                .rect_filled(rect, size / 2.0, Color32::from_white_alpha(16));
+                .rect_filled(rect, size / 2.0, theme::overlay(16));
         }
         let color = if active {
-            theme::ACCENT
+            theme::accent()
         } else if hovered {
-            theme::TEXT
+            theme::text()
         } else {
-            theme::TEXT_WEAK
+            theme::text_weak()
         };
         draw(ui.painter(), rect.center(), size * 0.5, color);
     }
@@ -44,11 +44,11 @@ pub fn play_button(ui: &mut Ui, size: f32, playing: bool, busy: bool) -> Respons
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     if ui.is_rect_visible(rect) {
         let fill = if response.is_pointer_button_down_on() {
-            theme::ACCENT_DARK
+            theme::button_down()
         } else if response.hovered() {
-            Color32::from_rgb(0xA0, 0x92, 0xFF)
+            theme::button_hover()
         } else {
-            theme::ACCENT
+            theme::button()
         };
         let painter = ui.painter();
         painter.circle_filled(rect.center(), size / 2.0, fill);
@@ -61,12 +61,12 @@ pub fn play_button(ui: &mut Ui, size: f32, playing: bool, busy: bool) -> Respons
                     rect.center() + vec2(a.cos(), a.sin()) * size * 0.24
                 })
                 .collect();
-            painter.add(egui::Shape::line(points, egui::Stroke::new(2.4, Color32::WHITE)));
+            painter.add(egui::Shape::line(points, egui::Stroke::new(2.4, theme::on_button())));
             ui.ctx().request_repaint();
         } else if playing {
-            icons::pause(painter, rect.center(), size * 0.42, Color32::WHITE);
+            icons::pause(painter, rect.center(), size * 0.42, theme::on_button());
         } else {
-            icons::play(painter, rect.center() + vec2(size * 0.02, 0.0), size * 0.4, Color32::WHITE);
+            icons::play(painter, rect.center() + vec2(size * 0.02, 0.0), size * 0.4, theme::on_button());
         }
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
@@ -104,24 +104,24 @@ pub fn bar(ui: &mut Ui, width: f32, value: f32, loaded: Option<f32>) -> BarEvent
         let rail_h = if active { 6.0 } else { 4.0 };
         let rail = Rect::from_center_size(rect.center(), vec2(rect.width(), rail_h));
         let radius = rail_h / 2.0;
-        painter.rect_filled(rail, radius, Color32::from_white_alpha(28));
+        painter.rect_filled(rail, radius, theme::overlay(28));
         let shown = event.dragging.unwrap_or(value).clamp(0.0, 1.0);
         if let Some(loaded) = loaded {
             let to = rail.left() + rail.width() * loaded.clamp(0.0, 1.0);
             painter.rect_filled(
                 Rect::from_min_max(rail.min, pos2(to, rail.max.y)),
                 radius,
-                Color32::from_white_alpha(34),
+                theme::overlay(34),
             );
         }
         let x = rail.left() + rail.width() * shown;
         painter.rect_filled(
             Rect::from_min_max(rail.min, pos2(x.max(rail.left() + 0.1), rail.max.y)),
             radius,
-            theme::ACCENT,
+            theme::accent(),
         );
         if active {
-            painter.circle_filled(pos2(x, rect.center().y), 6.5, Color32::WHITE);
+            painter.circle_filled(pos2(x, rect.center().y), 6.5, theme::text());
         }
     }
     response.on_hover_cursor(CursorIcon::PointingHand);
@@ -138,8 +138,8 @@ pub fn cover(ui: &Ui, rect: Rect, texture: Option<TextureId>, radius: f32) {
         }
         None => {
             let painter = ui.painter();
-            painter.rect_filled(rect, radius, theme::CARD);
-            icons::note(painter, rect.center(), rect.width().min(rect.height()) * 0.5, theme::TEXT_FAINT);
+            painter.rect_filled(rect, radius, theme::card());
+            icons::note(painter, rect.center(), rect.width().min(rect.height()) * 0.5, theme::text_faint());
         }
     }
 }
@@ -147,39 +147,58 @@ pub fn cover(ui: &Ui, rect: Rect, texture: Option<TextureId>, radius: f32) {
 /// Кнопка-«таблетка». `filled` — акцентная.
 pub fn pill(ui: &mut Ui, text: &str, filled: bool) -> Response {
     let font = egui::FontId::proportional(14.5);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, theme::TEXT);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, theme::text());
     let size = vec2(galley.size().x + 32.0, 36.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     if ui.is_rect_visible(rect) {
         let hovered = response.hovered();
         let (fill, color) = if filled {
-            let fill = if hovered { Color32::from_rgb(0xA0, 0x92, 0xFF) } else { theme::ACCENT };
-            (fill, Color32::WHITE)
+            let fill = if hovered { theme::button_hover() } else { theme::button() };
+            (fill, theme::on_button())
         } else {
-            let fill = if hovered { theme::HOVER } else { theme::CARD };
-            (fill, theme::TEXT)
+            let fill = if hovered { theme::hover() } else { theme::card() };
+            (fill, theme::text())
         };
-        ui.painter().rect_filled(rect, 18.0, fill);
+        ui.painter().rect_filled(rect, theme::r(18.0), fill);
         let pos = rect.center() - galley.size() / 2.0;
         ui.painter().galley(pos, galley, color);
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Переключатель-«чип» для настроек.
+pub fn chip(ui: &mut Ui, text: &str, selected: bool) -> Response {
+    let color = if selected { theme::on_button() } else { theme::text() };
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(14.5), color);
+    let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 28.0, 34.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if selected {
+            theme::button()
+        } else if response.hovered() {
+            theme::hover()
+        } else {
+            theme::card()
+        };
+        ui.painter().rect_filled(rect, theme::r(17.0), fill);
+        ui.painter().galley(rect.center() - galley.size() / 2.0, galley, color);
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 /// Вкладка: подчёркивается, когда выбрана.
 pub fn tab(ui: &mut Ui, text: &str, selected: bool) -> Response {
-    let color = if selected { theme::TEXT } else { theme::TEXT_WEAK };
+    let color = if selected { theme::text() } else { theme::text_weak() };
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), egui::FontId::proportional(15.0), color);
     let (rect, response) = ui.allocate_exact_size(vec2(galley.size().x + 8.0, 32.0), Sense::click());
     if ui.is_rect_visible(rect) {
-        let color = if selected || response.hovered() { theme::TEXT } else { theme::TEXT_WEAK };
+        let color = if selected || response.hovered() { theme::text() } else { theme::text_weak() };
         ui.painter()
             .galley(pos2(rect.left() + 4.0, rect.center().y - galley.size().y / 2.0), galley, color);
         if selected {
             let underline = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.right_bottom());
-            ui.painter().rect_filled(underline, 1.0, theme::ACCENT);
+            ui.painter().rect_filled(underline, 1.0, theme::accent());
         }
     }
     response.on_hover_cursor(CursorIcon::PointingHand)

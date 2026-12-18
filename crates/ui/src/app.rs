@@ -7,12 +7,16 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, ViewportCommand};
 use tokio::task::JoinHandle;
-use ym_api::{Account, AlbumInfo, ApiError, ArtistInfo, MusicApi, PlaylistInfo, SearchResults, Track};
+use ym_api::{Account, AlbumInfo, ApiError, ArtistInfo, MusicApi, PlaylistInfo, SearchResults, Track, WaveBatch};
 use ym_auth::{AuthError, DeviceCode, Session};
 use ym_player::{Command, PlayerHandle, PlayerState, Repeat, Status};
 
 use crate::covers::Covers;
 use crate::hooks::{PlatformHooks, WindowCommand};
+use crate::media::{Decoded, Kind};
+use crate::profile::ProfileState;
+use crate::theme::Style;
+use crate::wave::{Fetch, WaveState};
 use crate::settings::Settings;
 use crate::{theme, APP_NAME};
 
@@ -57,6 +61,10 @@ pub(crate) enum View {
     Album(AlbumInfo),
     Artist(ArtistInfo),
     Queue,
+    Wave,
+    Profile,
+    Now,
+    Transfer,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -120,6 +128,12 @@ pub(crate) enum Msg {
     Tracks(ListKey, Result<Vec<Track>, Failure>),
     Search(u64, Result<SearchResults, Failure>),
     LikeFailed { id: String, liked: bool, text: String },
+    WaveBatch { token: u64, kind: Fetch, result: Result<WaveBatch, Failure> },
+    Picked(Kind, Option<std::path::PathBuf>),
+    TransferPicked(Option<std::path::PathBuf>),
+    TransferText { name: String, result: Result<String, String> },
+    Transfer(crate::transfer::TransferMsg),
+    Media { kind: Kind, user: bool, result: Result<(String, Decoded), String> },
 }
 
 pub(crate) enum Action {
@@ -132,7 +146,7 @@ pub(crate) enum Action {
     AddLast(Track),
     RemoveFromQueue(usize),
     OpenAlbum { id: String, title: String, cover: Option<String> },
-    OpenArtist { id: String, name: String },
+    OpenArtist { id: String, name: String, cover: Option<String> },
     Open(View),
     Navigate(View),
     Back,
@@ -143,6 +157,12 @@ pub(crate) enum Action {
     Retry,
     Logout,
     SetCloseToTray(bool),
+    WaveStart,
+    WaveSetting(usize, &'static str),
+    SetStyle(Style),
+    PickImage(Kind),
+    ClearImage(Kind),
+    ReloadIcons,
 }
 
 #[derive(Clone)]
@@ -160,16 +180,23 @@ impl Emitter {
 
 pub struct NotaApp {
     pub(crate) ctx: egui::Context,
-    rt: tokio::runtime::Handle,
+    pub(crate) rt: tokio::runtime::Handle,
     session: Arc<Session>,
-    api: Arc<dyn MusicApi>,
+    pub(crate) api: Arc<dyn MusicApi>,
     pub(crate) player: PlayerHandle,
-    hooks: Box<dyn PlatformHooks>,
+    pub(crate) hooks: Box<dyn PlatformHooks>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     pub(crate) covers: Covers,
     pub(crate) settings: Settings,
     settings_changed: Option<Instant>,
+    pub(crate) wave: WaveState,
+    pub(crate) transfer: crate::transfer::TransferState,
+    pub(crate) profile: ProfileState,
+    icon_handles: Vec<eframe::egui::TextureHandle>,
+    pub(crate) icons_found: usize,
+    pub(crate) account_menu: bool,
+    pub(crate) wallpaper_key: (bool, u8),
 
     pub(crate) screen: Screen,
     pub(crate) login: Login,
@@ -202,7 +229,7 @@ pub struct NotaApp {
 impl NotaApp {
     pub fn new(cc: &eframe::CreationContext<'_>, services: Services) -> Self {
         let ctx = cc.egui_ctx.clone();
-        theme::apply(&ctx);
+        theme::set_style(&ctx, Style::from_id(&services.settings.style));
         let Services { runtime, http, session, api, player, hooks, settings } = services;
         let (tx, rx) = mpsc::channel();
         let state = player.state();
@@ -216,6 +243,13 @@ impl NotaApp {
             hooks,
             tx,
             rx,
+            wave: WaveState::from_saved(&settings.wave),
+            transfer: Default::default(),
+            profile: ProfileState::default(),
+            icon_handles: Vec::new(),
+            icons_found: 0,
+            account_menu: false,
+            wallpaper_key: (false, 255),
             settings,
             settings_changed: None,
             screen: Screen::Starting,
@@ -248,8 +282,20 @@ impl NotaApp {
             hidden: false,
             quitting: false,
         };
+        app.reload_icons();
+        app.load_saved_profile();
         app.start_session();
         app
+    }
+
+    pub(crate) fn settings_dirty(&mut self) {
+        self.settings_changed = Some(Instant::now());
+    }
+
+    pub(crate) fn reload_icons(&mut self) {
+        let (handles, found) = crate::icons::load_set(&self.ctx, theme::style().id());
+        self.icon_handles = handles;
+        self.icons_found = found;
     }
 
     pub(crate) fn has_tray(&self) -> bool {
@@ -328,6 +374,8 @@ impl NotaApp {
 
     fn show_login(&mut self) {
         self.player.send(Command::Stop);
+        self.wave.active = false;
+        self.wave.token += 1;
         self.account = None;
         self.screen = Screen::Login;
         self.login = Login::Idle;
@@ -335,6 +383,8 @@ impl NotaApp {
 
     fn enter_main(&mut self, account: Account) {
         self.account = Some(account);
+        self.wave.active = false;
+        self.wave.token += 1;
         self.screen = Screen::Main;
         self.liked = Loadable::Idle;
         self.playlists = Loadable::Idle;
@@ -345,7 +395,7 @@ impl NotaApp {
     }
 
     /// Ошибка загрузки: либо возвращаем на вход, либо отдаём текст для показа.
-    fn fail(&mut self, failure: Failure) -> Option<String> {
+    pub(crate) fn fail(&mut self, failure: Failure) -> Option<String> {
         if failure.auth {
             self.show_login();
             None
@@ -356,7 +406,7 @@ impl NotaApp {
 
     // ---- загрузка данных ----
 
-    fn load_liked(&mut self) {
+    pub(crate) fn load_liked(&mut self) {
         self.liked = Loadable::Loading;
         let (api, em) = (self.api.clone(), self.emitter());
         self.rt.spawn(async move {
@@ -423,7 +473,7 @@ impl NotaApp {
                 }
             }
             View::Search => self.search.focus = true,
-            View::Queue => {}
+            View::Queue | View::Wave | View::Profile | View::Now | View::Transfer => {}
             other => {
                 if let Some(key) = Self::list_key(&other) {
                     if matches!(self.lists.get(&key), None | Some(Loadable::Idle | Loadable::Failed(_))) {
@@ -439,7 +489,7 @@ impl NotaApp {
             View::Liked => self.load_liked(),
             View::Playlists => self.load_playlists(),
             View::Search => self.run_search(),
-            View::Queue => {}
+            View::Queue | View::Wave | View::Profile | View::Now | View::Transfer => {}
             other => {
                 if let Some(key) = Self::list_key(&other) {
                     self.load_tracks(key);
@@ -466,6 +516,9 @@ impl NotaApp {
     fn navigate(&mut self, view: View, keep_history: bool) {
         if self.view == view {
             return;
+        }
+        if matches!(self.view, View::Profile) {
+            self.park_profile();
         }
         if keep_history {
             let from = std::mem::replace(&mut self.view, view);
@@ -578,6 +631,23 @@ impl NotaApp {
                 }
                 self.toast(format!("Не удалось изменить «Мне нравится»: {text}"), true);
             }
+            Msg::WaveBatch { token, kind, result } => self.on_wave_batch(token, kind, result),
+            Msg::Picked(kind, path) => {
+                if let Some(path) = path {
+                    self.import_media(kind, path);
+                }
+            }
+            Msg::Media { kind, user, result } => self.on_media(kind, user, result),
+            Msg::TransferPicked(path) => {
+                if let Some(path) = path {
+                    self.transfer_read(path);
+                }
+            }
+            Msg::TransferText { name, result } => match result {
+                Ok(text) => self.transfer_parse(&name, &text),
+                Err(e) => self.toast(format!("Не удалось прочитать файл: {e}"), true),
+            },
+            Msg::Transfer(msg) => self.on_transfer(msg),
         }
     }
 
@@ -623,8 +693,8 @@ impl NotaApp {
                 let info = AlbumInfo { id, title, artists: Vec::new(), year: None, track_count: 0, cover };
                 self.navigate(View::Album(info), true);
             }
-            Action::OpenArtist { id, name } => {
-                self.navigate(View::Artist(ArtistInfo { id, name, cover: None }), true);
+            Action::OpenArtist { id, name, cover } => {
+                self.navigate(View::Artist(ArtistInfo { id, name, cover }), true);
             }
             Action::Open(view) => self.navigate(view, true),
             Action::Navigate(view) => self.navigate(view, false),
@@ -643,6 +713,20 @@ impl NotaApp {
             Action::SetCloseToTray(on) => {
                 self.settings.close_to_tray = on;
                 self.settings_changed = Some(Instant::now());
+            }
+            Action::WaveStart => self.wave_start(),
+            Action::WaveSetting(index, value) => self.wave_set(index, value),
+            Action::SetStyle(style) => {
+                theme::set_style(&self.ctx, style);
+                self.settings.style = style.id().to_owned();
+                self.settings_dirty();
+                self.reload_icons();
+            }
+            Action::PickImage(kind) => self.pick_media(kind),
+            Action::ClearImage(kind) => self.clear_media(kind),
+            Action::ReloadIcons => {
+                self.reload_icons();
+                self.toast("Значки перечитаны", false);
             }
         }
     }
@@ -812,12 +896,15 @@ impl eframe::App for NotaApp {
         self.covers.poll();
         self.poll_hooks(ctx);
         self.sync_player(ctx);
+        self.sync_wave();
         self.flush_settings(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.shortcuts(&ctx);
+        self.handle_drops(&ctx);
+        self.paint_wallpaper(ui);
         self.remember_window_size(&ctx);
         match self.screen {
             Screen::Starting => self.draw_starting(ui),
@@ -826,6 +913,7 @@ impl eframe::App for NotaApp {
             Screen::Main => self.draw_main(ui),
         }
         self.draw_toast(ui);
+        self.paint_drop_hint(&ctx);
         self.run_actions();
 
         // Поиск запускается, когда пользователь на секунду перестал печатать.

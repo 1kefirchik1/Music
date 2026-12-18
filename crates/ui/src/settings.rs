@@ -14,6 +14,18 @@ pub struct Settings {
     /// Крестик окна прячет приложение в трей, а не закрывает.
     pub close_to_tray: bool,
     pub window: Option<[f32; 2]>,
+    /// Идентификатор стиля: `nota`, `sunset`, `neon`, `paper`, `ocean`, `hybrid`.
+    pub style: String,
+    /// Настройки «Моей волны»: настроение, новизна, язык.
+    pub wave: [String; 3],
+    /// Имена файлов аватарки и баннера в папке `profile`.
+    pub avatar: Option<String>,
+    pub banner: Option<String>,
+    /// Картинка или GIF на фоне окна, прозрачность панелей (0.25–1), затемнение фона (0–0.85).
+    pub background: Option<String>,
+    pub panel_opacity: f32,
+    pub bg_dim: f32,
+    pub bg_anim: bool,
 }
 
 impl Default for Settings {
@@ -24,6 +36,14 @@ impl Default for Settings {
             repeat: 0,
             close_to_tray: true,
             window: None,
+            style: "nota".into(),
+            wave: ["all".into(), "default".into(), "any".into()],
+            avatar: None,
+            banner: None,
+            background: None,
+            panel_opacity: 0.78,
+            bg_dim: 0.3,
+            bg_anim: true,
         }
     }
 }
@@ -57,6 +77,24 @@ impl Settings {
     fn sanitized(mut self) -> Self {
         self.volume = if self.volume.is_finite() { self.volume.clamp(0.0, 1.0) } else { 0.8 };
         self.repeat = self.repeat.min(2);
+        let ok = |v: &str, all: &[&str]| all.contains(&v);
+        if !ok(&self.wave[0], &["all", "fun", "active", "calm", "sad"]) {
+            self.wave[0] = "all".into();
+        }
+        if !ok(&self.wave[1], &["default", "favorite", "popular", "discover"]) {
+            self.wave[1] = "default".into();
+        }
+        if !ok(&self.wave[2], &["any", "russian", "not-russian"]) {
+            self.wave[2] = "any".into();
+        }
+        // Файлы профиля — только имена внутри своей папки.
+        self.panel_opacity = if self.panel_opacity.is_finite() { self.panel_opacity.clamp(0.25, 1.0) } else { 0.78 };
+        self.bg_dim = if self.bg_dim.is_finite() { self.bg_dim.clamp(0.0, 0.85) } else { 0.3 };
+        for name in [&mut self.avatar, &mut self.banner, &mut self.background] {
+            if name.as_deref().is_some_and(|n| n.contains(['/', '\\']) || n.contains("..")) {
+                *name = None;
+            }
+        }
         self.window = self
             .window
             .filter(|[w, h]| w.is_finite() && h.is_finite() && *w >= 400.0 && *h >= 300.0 && *w <= 10_000.0 && *h <= 10_000.0);
@@ -90,5 +128,16 @@ mod tests {
         assert_eq!((fixed.volume, fixed.repeat, fixed.window), (1.0, 2, None));
         assert!(fixed.close_to_tray);
         assert!(serde_json::from_str::<Settings>("{}").is_ok());
+    }
+
+    #[test]
+    fn repairs_wave_and_profile_fields() {
+        let parsed: Settings = serde_json::from_str(
+            r#"{"wave": ["wild", "popular", "x"], "avatar": "..\\evil.png", "banner": "banner.gif", "style": "nota"}"#,
+        )
+        .unwrap();
+        let fixed = parsed.sanitized();
+        assert_eq!(fixed.wave, ["all", "popular", "any"]);
+        assert_eq!((fixed.avatar, fixed.banner.as_deref()), (None, Some("banner.gif")));
     }
 }

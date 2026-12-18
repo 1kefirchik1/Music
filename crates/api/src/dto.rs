@@ -57,6 +57,7 @@ pub struct TrackDto {
     albums: Vec<Value>,
     duration_ms: Option<u64>,
     cover_uri: Option<String>,
+    og_image: Option<String>,
     content_warning: Option<String>,
 }
 
@@ -64,11 +65,13 @@ impl TrackDto {
     pub fn into_model(self, scheme: &str) -> Track {
         let artists = lenient::<ArtistDto>(self.artists)
             .into_iter()
-            .map(ArtistDto::into_ref)
+            .map(|a| a.into_ref(scheme))
             .collect();
         let album = lenient::<AlbumDto>(self.albums).into_iter().next();
         let cover = self
             .cover_uri
+            .filter(|u| !u.is_empty())
+            .or(self.og_image)
             .or_else(|| album.as_ref().and_then(|a| a.cover_uri.clone()));
         Track {
             id: self.id.0,
@@ -100,10 +103,11 @@ pub struct CoverDto {
 }
 
 impl ArtistDto {
-    fn into_ref(self) -> ArtistRef {
+    fn into_ref(self, scheme: &str) -> ArtistRef {
         ArtistRef {
             id: self.id.0,
             name: self.name.unwrap_or_default(),
+            cover: cover_url(scheme, self.cover.and_then(|c| c.uri)),
         }
     }
 
@@ -135,7 +139,7 @@ impl AlbumDto {
             title: self.title.unwrap_or_default(),
             artists: lenient::<ArtistDto>(self.artists)
                 .into_iter()
-                .map(ArtistDto::into_ref)
+                .map(|a| a.into_ref(scheme))
                 .collect(),
             year: self.year,
             track_count: self.track_count.unwrap_or(0),

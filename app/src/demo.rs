@@ -109,6 +109,7 @@ struct DemoApi {
     artists: Vec<ArtistInfo>,
     liked: Mutex<Vec<String>>,
     wave_batches: AtomicUsize,
+    made: Mutex<Vec<(PlaylistInfo, Vec<Track>)>>,
     wave_settings: Mutex<WaveSettings>,
 }
 
@@ -176,6 +177,7 @@ impl DemoApi {
             artists,
             liked: Mutex::new(LIKED.iter().map(|s| (*s).to_owned()).collect()),
             wave_batches: AtomicUsize::new(0),
+            made: Mutex::new(Vec::new()),
             wave_settings: Mutex::new(WaveSettings::default()),
         }
     }
@@ -208,7 +210,10 @@ impl MusicApi for DemoApi {
             tracks: self
                 .tracks
                 .iter()
-                .filter(|t| has(&t.title) || has(&t.artist_line()))
+                .filter(|t| {
+                    let hay = format!("{} {}", t.artist_line(), t.title).to_lowercase();
+                    q.split_whitespace().all(|w| hay.contains(w))
+                })
                 .cloned()
                 .collect(),
             albums: self.albums.iter().filter(|a| has(&a.title)).cloned().collect(),
@@ -235,16 +240,41 @@ impl MusicApi for DemoApi {
             title: title.to_owned(),
             track_count,
         };
-        Ok(vec![
+        let mut all = vec![
             list(3, "Мне нравится", liked),
             list(1001, "Утро", 8),
             list(1002, "Для работы", 12),
             list(1003, "Очень длинное название плейлиста, придуманное для проверки обрезания текста", 24),
-        ])
+        ];
+        all.extend(self.made.lock().unwrap().iter().map(|(info, tracks)| PlaylistInfo {
+            track_count: tracks.len() as u32,
+            ..info.clone()
+        }));
+        Ok(all)
+    }
+
+    async fn create_playlist(&self, title: &str) -> ApiResult<PlaylistInfo> {
+        pause().await;
+        let mut made = self.made.lock().unwrap();
+        let info = PlaylistInfo { owner: 1, kind: 2000 + made.len() as u64, title: title.to_owned(), track_count: 0 };
+        made.push((info.clone(), Vec::new()));
+        Ok(info)
+    }
+
+    async fn playlist_add(&self, _owner: u64, kind: u64, tracks: &[TrackRef]) -> ApiResult<()> {
+        pause().await;
+        let found: Vec<Track> = tracks.iter().filter_map(|r| self.find(&r.id).cloned()).collect();
+        if let Some((_, list)) = self.made.lock().unwrap().iter_mut().find(|(i, _)| i.kind == kind) {
+            list.extend(found);
+        }
+        Ok(())
     }
 
     async fn playlist_tracks(&self, _owner: u64, kind: u64) -> ApiResult<Vec<Track>> {
         pause().await;
+        if let Some((_, list)) = self.made.lock().unwrap().iter().find(|(i, _)| i.kind == kind) {
+            return Ok(list.clone());
+        }
         Ok(match kind {
             3 => self.liked_tracks(),
             1001 => self.tracks[..8].to_vec(),

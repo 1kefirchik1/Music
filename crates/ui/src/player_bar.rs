@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use eframe::egui::{self, pos2, vec2, Align, Color32, Layout, Rect, RichText, Sense, Ui, UiBuilder};
+use eframe::egui::{self, pos2, vec2, Align, Layout, Rect, RichText, Sense, Ui, UiBuilder};
 use ym_player::{Command, PlayerState, Repeat, Status};
 
 use crate::app::{Action, NotaApp, View};
@@ -26,7 +26,10 @@ impl NotaApp {
     fn bar_track(&mut self, ui: &mut Ui, state: &PlayerState, width: f32) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
-            let (cover_rect, _) = ui.allocate_exact_size(vec2(60.0, 60.0), Sense::hover());
+            let (cover_rect, cover_hit) = ui.allocate_exact_size(vec2(60.0, 60.0), Sense::click());
+            if state.track.is_some() && cover_hit.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Открыть обложку").clicked() {
+                self.actions.push(Action::Open(View::Now));
+            }
             let texture = state
                 .track
                 .as_ref()
@@ -36,7 +39,7 @@ impl NotaApp {
 
             let text_w = (width - 60.0 - 12.0 - 44.0 - 12.0).max(60.0);
             let Some(track) = &state.track else {
-                ui.label(RichText::new("Ничего не играет").color(theme::TEXT_FAINT));
+                ui.label(RichText::new("Ничего не играет").color(theme::text_faint()));
                 return;
             };
             ui.vertical(|ui| {
@@ -46,11 +49,11 @@ impl NotaApp {
                 if let Some(version) = &track.version {
                     title.push_str(&format!(" ({version})"));
                 }
-                ui.add(egui::Label::new(RichText::new(title).size(15.0).color(theme::TEXT)).truncate());
-                ui.add(egui::Label::new(RichText::new(track.artist_line()).size(13.0).color(theme::TEXT_WEAK)).truncate());
+                ui.add(egui::Label::new(RichText::new(title).size(15.0).color(theme::text())).truncate());
+                ui.add(egui::Label::new(RichText::new(track.artist_line()).size(13.0).color(theme::text_weak())).truncate());
             });
             let liked = self.liked_ids.contains(&track.id);
-            let color = if liked { theme::HEART } else { theme::TEXT_WEAK };
+            let color = if liked { theme::heart() } else { theme::text_weak() };
             let tip = if liked { "Убрать из «Мне нравится»" } else { "В «Мне нравится»" };
             let response = widgets::icon_button(ui, 40.0, tip, false, |p, c, s, _| icons::heart(p, c, s * 1.05, color, liked));
             if response.clicked() {
@@ -110,7 +113,7 @@ impl NotaApp {
                 let label_w = 44.0;
                 ui.allocate_ui_with_layout(vec2(label_w, 20.0), Layout::right_to_left(Align::Center), |ui| {
                     let ms = (shown * duration * 1000.0) as u64;
-                    ui.label(RichText::new(theme::duration(ms)).size(12.5).color(theme::TEXT_WEAK));
+                    ui.label(RichText::new(theme::duration(ms)).size(12.5).color(theme::text_weak()));
                 });
                 let bar_w = (ui.available_width() - label_w - 10.0).max(60.0);
                 let event = widgets::bar(ui, bar_w, shown, has_track.then_some(state.buffered));
@@ -123,7 +126,7 @@ impl NotaApp {
                     }
                 }
                 let total_ms = state.duration.as_millis() as u64;
-                ui.label(RichText::new(theme::duration(total_ms)).size(12.5).color(theme::TEXT_WEAK));
+                ui.label(RichText::new(theme::duration(total_ms)).size(12.5).color(theme::text_weak()));
             });
         });
     }
@@ -152,11 +155,11 @@ impl NotaApp {
             }
             if state.track.is_some() {
                 let (text, color) = if state.preview {
-                    ("Отрывок".to_owned(), Color32::from_rgb(0xFF, 0xB4, 0x4D))
+                    ("Отрывок".to_owned(), theme::warn())
                 } else if let Some(kbps) = state.bitrate_kbps {
-                    (format!("{kbps} кбит/с"), theme::TEXT_FAINT)
+                    (format!("{kbps} кбит/с"), theme::text_faint())
                 } else {
-                    (String::new(), theme::TEXT_FAINT)
+                    (String::new(), theme::text_faint())
                 };
                 if !text.is_empty() {
                     ui.label(RichText::new(text).size(12.0).color(color));

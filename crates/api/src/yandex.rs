@@ -12,7 +12,10 @@ use tokio::time::Instant;
 use ym_auth::Session;
 
 use crate::dto::*;
-use crate::{Account, ApiError, MusicApi, PlaylistInfo, Result, SearchResults, StreamInfo, Track, TrackRef};
+use crate::{
+    Account, ApiError, MusicApi, PlaylistInfo, Result, SearchResults, StreamInfo, Track, TrackRef, WaveBatch,
+    WaveEvent, WaveSettings,
+};
 
 pub const API_URL: &str = "https://api.music.yandex.net";
 
@@ -24,6 +27,13 @@ const RETRIES: u32 = 2;
 const SIGN_SALT: &str = "XGRlBW9FXlekgbPrRHuSiA";
 
 type Params<'a> = [(&'a str, String)];
+
+/// Тело запроса.
+enum Body<'a> {
+    None,
+    Form(&'a Params<'a>),
+    Json(Value),
+}
 
 pub struct YandexApi {
     http: reqwest::Client,
@@ -67,7 +77,7 @@ impl YandexApi {
         method: Method,
         path: &str,
         query: &Params<'_>,
-        form: Option<&Params<'_>>,
+        body: Body<'_>,
     ) -> Result<Value> {
         let url = format!("{}{path}", self.base);
         let mut token = self.session.access_token().await?;
@@ -84,8 +94,10 @@ impl YandexApi {
             if !query.is_empty() {
                 request = request.query(query);
             }
-            if let Some(form) = form {
-                request = request.form(form);
+            match &body {
+                Body::None => {}
+                Body::Form(form) => request = request.form(form),
+                Body::Json(json) => request = request.json(json),
             }
 
             let response = match request.send().await {
@@ -130,11 +142,11 @@ impl YandexApi {
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str, query: &Params<'_>) -> Result<T> {
-        decode(self.call(Method::GET, path, query, None).await?)
+        decode(self.call(Method::GET, path, query, Body::None).await?)
     }
 
     async fn post<T: DeserializeOwned>(&self, path: &str, form: &Params<'_>) -> Result<T> {
-        decode(self.call(Method::POST, path, &[], Some(form)).await?)
+        decode(self.call(Method::POST, path, &[], Body::Form(form)).await?)
     }
 
     async fn uid(&self) -> Result<u64> {
@@ -179,6 +191,35 @@ impl YandexApi {
         }
         Ok(response.text().await?)
     }
+}
+
+/// Текущее время в UTC, `2026-12-17T07:30:00.123Z`.
+fn iso_now() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    iso_from_unix(now.as_secs(), now.subsec_millis())
+}
+
+fn iso_from_unix(secs: u64, millis: u32) -> String {
+    let days = (secs / 86_400) as i64;
+    let rest = secs % 86_400;
+    // Перевод числа дней в дату (алгоритм Говарда Хиннанта).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
 }
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T> {
@@ -358,6 +399,104 @@ impl MusicApi for YandexApi {
         Ok(())
     }
 
+    async fn create_playlist(&self, title: &str) -> Result<PlaylistInfo> {
+        let uid = self.uid().await?;
+        let playlist: PlaylistDto = self
+            .post(
+                &format!("/users/{uid}/playlists/create"),
+                &[("title", title.to_owned()), ("visibility", "private".to_owned())],
+            )
+            .await?;
+        Ok(playlist.into_info(uid))
+    }
+
+    async fn playlist_add(&self, owner: u64, kind: u64, tracks: &[TrackRef]) -> Result<()> {
+        // Сервер принимает правку только вместе с номером версии плейлиста.
+        let current: Value = self.get(&format!("/users/{owner}/playlists/{kind}"), &[]).await?;
+        let mut revision = current["revision"].as_u64().unwrap_or(0);
+        let mut at = current["trackCount"].as_u64().unwrap_or(0);
+        for chunk in tracks.chunks(100) {
+            let items: Vec<Value> = chunk
+                .iter()
+                .map(|t| serde_json::json!({ "id": t.id, "albumId": t.album_id.clone().unwrap_or_default() }))
+                .collect();
+            let diff = serde_json::json!([{ "op": "insert", "at": at, "tracks": items }]);
+            let result: Value = self
+                .post(
+                    &format!("/users/{owner}/playlists/{kind}/change"),
+                    &[("kind", kind.to_string()), ("revision", revision.to_string()), ("diff", diff.to_string())],
+                )
+                .await?;
+            revision = result["revision"].as_u64().unwrap_or(revision + 1);
+            at += chunk.len() as u64;
+        }
+        Ok(())
+    }
+
+    async fn like_many(&self, tracks: &[TrackRef]) -> Result<()> {
+        let uid = self.uid().await?;
+        for chunk in tracks.chunks(50) {
+            let keys: Vec<String> = chunk.iter().map(TrackRef::key).collect();
+            let _: Value = self
+                .post(&format!("/users/{uid}/likes/tracks/add-multiple"), &[("track-ids", keys.join(","))])
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn wave_settings(&self, station: &str, settings: &WaveSettings) -> Result<()> {
+        let body = serde_json::json!({
+            "moodEnergy": settings.mood,
+            "diversity": settings.diversity,
+            "language": settings.language,
+            "type": "rotor",
+        });
+        self.call(Method::POST, &format!("/rotor/station/{station}/settings3"), &[], Body::Json(body))
+            .await?;
+        Ok(())
+    }
+
+    async fn wave_tracks(&self, station: &str, after: Option<&str>) -> Result<WaveBatch> {
+        // Как в официальном клиенте: первая порция с `settings2`, дальше — «после такого-то трека».
+        let query = match after {
+            Some(track) => vec![("queue", track.to_owned())],
+            None => vec![("settings2", "True".to_owned())],
+        };
+        let mut result: Value = self
+            .get(&format!("/rotor/station/{station}/tracks"), &query)
+            .await?;
+        let batch_id = result["batchId"].as_str().unwrap_or_default().to_owned();
+        let items: Vec<Value> = decode(result["sequence"].take()).unwrap_or_default();
+        let tracks = items
+            .into_iter()
+            .filter_map(|mut item| match item["track"].take() {
+                Value::Null => None,
+                track => Some(track),
+            })
+            .collect();
+        Ok(WaveBatch { tracks: self.track_list(tracks), batch_id })
+    }
+
+    async fn wave_feedback(&self, station: &str, batch_id: &str, event: &WaveEvent) -> Result<()> {
+        let (kind, track, seconds) = match event {
+            WaveEvent::RadioStarted => ("radioStarted", None, None),
+            WaveEvent::TrackStarted { track_id } => ("trackStarted", Some(track_id), None),
+            WaveEvent::TrackFinished { track_id, seconds } => ("trackFinished", Some(track_id), Some(*seconds)),
+            WaveEvent::Skip { track_id, seconds } => ("skip", Some(track_id), Some(*seconds)),
+        };
+        let mut body = serde_json::json!({ "type": kind, "timestamp": iso_now() });
+        if let Some(track) = track {
+            body["trackId"] = Value::String(track.clone());
+        }
+        if let Some(seconds) = seconds.filter(|s| *s > 0.0) {
+            body["totalPlayedSeconds"] = serde_json::json!((seconds * 10.0).round() / 10.0);
+        }
+        let query = if batch_id.is_empty() { Vec::new() } else { vec![("batch-id", batch_id.to_owned())] };
+        self.call(Method::POST, &format!("/rotor/station/{station}/feedback"), &query, Body::Json(body))
+            .await?;
+        Ok(())
+    }
+
     async fn stream(&self, track_id: &str) -> Result<StreamInfo> {
         let values: Vec<Value> = self
             .get(&format!("/tracks/{track_id}/download-info"), &[])
@@ -420,7 +559,7 @@ mod tests {
     #[test]
     fn reads_tracks_with_mixed_id_types_and_skips_broken() {
         let values = vec![
-            json!({"id": "101", "title": "A", "artists": [{"id": 7, "name": "X"}],
+            json!({"id": "101", "title": "A", "artists": [{"id": 7, "name": "X", "cover": {"type": "from-artist-photos", "uri": "a/p/%%"}}],
                    "albums": [{"id": 9, "title": "Al", "coverUri": "h/c/%%"}], "durationMs": 1000}),
             json!({"id": 102, "title": "B", "available": false, "version": "Remix"}),
             json!({"title": "без id"}),
@@ -432,8 +571,17 @@ mod tests {
         assert_eq!(tracks.len(), 2);
         assert_eq!(tracks[0].cover.as_deref(), Some("https://h/c/%%"));
         assert_eq!(tracks[0].as_ref().key(), "101:9");
+        assert_eq!(tracks[0].artists[0].cover.as_deref(), Some("https://a/p/%%"));
+        assert_eq!(tracks[1].artists.len(), 0);
         assert_eq!(tracks[1].id, "102");
         assert!(!tracks[1].available);
+    }
+
+    #[test]
+    fn formats_utc_time() {
+        assert_eq!(iso_from_unix(0, 0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_from_unix(1_782_977_400, 123), "2026-07-02T07:30:00.123Z");
+        assert_eq!(iso_from_unix(951_782_400, 5), "2000-02-29T00:00:00.005Z");
     }
 
     #[test]

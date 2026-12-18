@@ -1,0 +1,520 @@
+//! Профиль: баннер и аватарка (фото или GIF), выбор стиля, значки.
+
+use std::path::PathBuf;
+
+use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
+
+use crate::app::{Action, Msg, NotaApp};
+use crate::media::{self, cover_uv, Decoded, Kind, Media};
+use crate::theme::{self, Style};
+use crate::{icons, widgets};
+
+pub(crate) enum Slot {
+    Empty,
+    Loading,
+    Ready(Media),
+}
+
+impl Slot {
+    pub fn media(&self) -> Option<&Media> {
+        match self {
+            Slot::Ready(m) => Some(m),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) struct ProfileState {
+    pub avatar: Slot,
+    pub banner: Slot,
+    pub background: Slot,
+    /// Раскрыто меню баннера.
+    pub menu: bool,
+    avatar_rect: Option<Rect>,
+    banner_rect: Option<Rect>,
+}
+
+impl Default for ProfileState {
+    fn default() -> Self {
+        Self { avatar: Slot::Empty, banner: Slot::Empty, background: Slot::Empty, menu: false, avatar_rect: None, banner_rect: None }
+    }
+}
+
+impl ProfileState {
+    fn slot(&mut self, kind: Kind) -> &mut Slot {
+        match kind {
+            Kind::Avatar => &mut self.avatar,
+            Kind::Banner => &mut self.banner,
+            Kind::Background => &mut self.background,
+        }
+    }
+}
+
+const BANNER_H: f32 = 190.0;
+const AVATAR: f32 = 104.0;
+
+impl NotaApp {
+    /// Читает сохранённые аватарку и баннер при запуске.
+    pub(crate) fn load_saved_profile(&mut self) {
+        for (kind, name) in [
+            (Kind::Avatar, self.settings.avatar.clone()),
+            (Kind::Banner, self.settings.banner.clone()),
+            (Kind::Background, self.settings.background.clone()),
+        ] {
+            let Some(name) = name else { continue };
+            *self.profile.slot(kind) = Slot::Loading;
+            let em = self.emitter();
+            std::thread::spawn(move || {
+                let result = media::load(kind, &name).map(|d| (name, d));
+                em.send(Msg::Media { kind, user: false, result });
+            });
+        }
+    }
+
+    /// Окно выбора файла (или подсказка, если система его не умеет).
+    pub(crate) fn pick_media(&mut self, kind: Kind) {
+        if !self.hooks.can_pick_image() {
+            self.toast("Перетащите файл в окно программы прямо на аватар или баннер", false);
+            return;
+        }
+        let em = self.emitter();
+        self.hooks.pick_image(Box::new(move |path| em.send(Msg::Picked(kind, path))));
+    }
+
+    /// Копирует и читает выбранный файл на отдельном потоке.
+    pub(crate) fn import_media(&mut self, kind: Kind, path: PathBuf) {
+        // Пока читается новая картинка, старая остаётся на экране.
+        if matches!(self.profile.slot(kind), Slot::Empty) {
+            *self.profile.slot(kind) = Slot::Loading;
+        }
+        let em = self.emitter();
+        std::thread::spawn(move || {
+            let result = media::import(kind, &path).and_then(|name| media::load(kind, &name).map(|d| (name, d)));
+            em.send(Msg::Media { kind, user: true, result });
+        });
+    }
+
+    pub(crate) fn on_media(&mut self, kind: Kind, user: bool, result: Result<(String, Decoded), String>) {
+        match result {
+            Ok((name, decoded)) => {
+                let media = Media::new(&self.ctx, kind, decoded);
+                *self.profile.slot(kind) = Slot::Ready(media);
+                if user {
+                    *self.saved_name(kind) = Some(name);
+                    self.settings_dirty();
+                }
+            }
+            Err(text) => {
+                tracing::warn!("картинка профиля: {text}");
+                if user {
+                    self.toast(format!("Не получилось поставить картинку: {text}"), true);
+                }
+                if matches!(self.profile.slot(kind), Slot::Loading) {
+                    *self.profile.slot(kind) = Slot::Empty;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn clear_media(&mut self, kind: Kind) {
+        media::remove_files(kind);
+        *self.profile.slot(kind) = Slot::Empty;
+        *self.saved_name(kind) = None;
+        self.settings_dirty();
+    }
+
+    fn saved_name(&mut self, kind: Kind) -> &mut Option<String> {
+        match kind {
+            Kind::Avatar => &mut self.settings.avatar,
+            Kind::Banner => &mut self.settings.banner,
+            Kind::Background => &mut self.settings.background,
+        }
+    }
+
+    /// Свой фон окна: включает полупрозрачность панелей, рисует картинку под всем.
+    pub(crate) fn paint_wallpaper(&mut self, ui: &mut Ui) {
+        let on = self.profile.background.media().is_some() && matches!(self.screen, crate::app::Screen::Main);
+        let key = (on, (self.settings.panel_opacity * 255.0) as u8);
+        if key != self.wallpaper_key {
+            self.wallpaper_key = key;
+            if theme::set_wallpaper(on, self.settings.panel_opacity) {
+                theme::apply(ui.ctx());
+            }
+        }
+        if !on {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let animate = self.settings.bg_anim;
+        let Slot::Ready(media) = &mut self.profile.background else { return };
+        let id = if animate { media.current(&ctx, Kind::Background) } else { media.still_id() };
+        let rect = ui.max_rect();
+        let uv = cover_uv(media.aspect(), rect.width() / rect.height().max(1.0));
+        egui::Image::new((id, rect.size())).uv(uv).paint_at(ui, rect);
+        let dim = (self.settings.bg_dim * 255.0) as u8;
+        if dim > 0 {
+            ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(dim));
+        }
+    }
+
+    /// Файлы, брошенные на окно: на аватар — аватарка, на баннер — баннер.
+    pub(crate) fn handle_drops(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        let Some(path) = dropped.into_iter().find_map(|f| Some(f.path()).filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_path_buf())) else { return };
+        if matches!(self.view, crate::app::View::Transfer) {
+            self.transfer_read(path);
+            return;
+        }
+        if !matches!(self.view, crate::app::View::Profile) {
+            self.toast("Откройте «Профиль» и бросьте файл на аватар, баннер или просто в окно — это будет фон", false);
+            return;
+        }
+        let pointer = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.latest_pos()));
+        let over = |rect: Option<Rect>| matches!((pointer, rect), (Some(p), Some(r)) if r.contains(p));
+        let kind = if over(self.profile.avatar_rect) {
+            Kind::Avatar
+        } else if over(self.profile.banner_rect) {
+            Kind::Banner
+        } else {
+            Kind::Background
+        };
+        self.import_media(kind, path);
+    }
+
+    /// Подсвечивает места, куда можно бросить файл, пока он над окном.
+    pub(crate) fn paint_drop_hint(&self, ctx: &egui::Context) {
+        if !matches!(self.view, crate::app::View::Profile) || ctx.input(|i| i.raw.hovered_files.is_empty()) {
+            return;
+        }
+        #[allow(deprecated)]
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop-hint")));
+        for (rect, text) in [(self.profile.banner_rect, "Баннер"), (self.profile.avatar_rect, "Аватар")] {
+            if let Some(rect) = rect {
+                let radius = if text == "Аватар" { rect.width() / 2.0 } else { theme::r(16.0) };
+                painter.rect_filled(rect, radius, Color32::from_black_alpha(120));
+                painter.rect_stroke(rect, radius, Stroke::new(2.0, theme::accent()), StrokeKind::Inside);
+                painter.text(rect.center(), Align2::CENTER_CENTER, text, FontId::proportional(15.0), Color32::WHITE);
+            }
+        }
+    }
+
+    pub(crate) fn park_profile(&mut self) {
+        if let Slot::Ready(m) = &mut self.profile.avatar {
+            m.park();
+        }
+        if let Slot::Ready(m) = &mut self.profile.banner {
+            m.park();
+        }
+        self.profile.menu = false;
+    }
+
+    // ---- страница ----
+
+    pub(crate) fn view_profile(&mut self, ui: &mut Ui) {
+        let account = self.account.clone();
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            crate::views::page_margin(ui, |ui| {
+                let width = ui.available_width();
+                // Баннер.
+                let (banner, _) = ui.allocate_exact_size(vec2(width, BANNER_H), Sense::hover());
+                self.profile.banner_rect = Some(banner);
+                self.paint_banner(ui, banner);
+                self.banner_controls(ui, banner);
+
+                // Аватарка наполовину заходит на баннер.
+                let avatar = Rect::from_min_size(pos2(banner.left() + 24.0, banner.bottom() - AVATAR * 0.55), vec2(AVATAR, AVATAR));
+                self.profile.avatar_rect = Some(avatar);
+                self.paint_avatar(ui, avatar, account.as_ref().map(|a| a.login.as_str()).unwrap_or(""));
+
+                // Имя справа от аватарки.
+                let text_x = avatar.right() + 18.0;
+                let name = account.as_ref().map_or("Гость", |a| a.login.as_str());
+                let painter = ui.painter();
+                painter.text(pos2(text_x, banner.bottom() + 14.0), Align2::LEFT_TOP, name, FontId::proportional(26.0), theme::text());
+                let (plus, color) = match &account {
+                    Some(a) if a.has_plus => ("Подписка Плюс", theme::accent()),
+                    Some(_) => ("Без подписки: отрывки", theme::warn()),
+                    None => ("", theme::text_weak()),
+                };
+                painter.text(pos2(text_x, banner.bottom() + 48.0), Align2::LEFT_TOP, plus, FontId::proportional(13.5), color);
+
+                ui.add_space(AVATAR * 0.45 + 14.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if widgets::pill(ui, "Сменить аватар", false).clicked() {
+                        self.actions.push(Action::PickImage(Kind::Avatar));
+                    }
+                    if self.profile.avatar.media().is_some() && widgets::pill(ui, "Убрать аватар", false).clicked() {
+                        self.actions.push(Action::ClearImage(Kind::Avatar));
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Фото или GIF до 20 МБ. Бросьте файл на аватар или баннер, а в любое другое место окна — это будет фон.")
+                        .size(12.5)
+                        .color(theme::text_faint()),
+                );
+
+                ui.add_space(26.0);
+                self.style_section(ui);
+                ui.add_space(24.0);
+                self.background_section(ui);
+                ui.add_space(24.0);
+            });
+        });
+    }
+
+    fn paint_banner(&mut self, ui: &mut Ui, rect: Rect) {
+        let radius = theme::r(18.0);
+        let ctx = ui.ctx().clone();
+        let texture = match &mut self.profile.banner {
+            Slot::Ready(m) => Some((m.current(&ctx, Kind::Banner), m.aspect())),
+            _ => None,
+        };
+        let has_image = texture.is_some();
+        let painter = ui.painter();
+        match texture {
+            Some((id, aspect)) => {
+                let uv = cover_uv(aspect, rect.width() / rect.height());
+                egui::Image::new((id, rect.size()))
+                    .uv(uv)
+                    .corner_radius(radius)
+                    .paint_at(ui, rect);
+            }
+            None => {
+                // Без картинки — заливка из цветов стиля и несколько волн.
+                let (a, b) = (theme::accent(), theme::solid_bg());
+                let mix = |x: u8, y: u8| (x as f32 * 0.5 + y as f32 * 0.5) as u8;
+                painter.rect_filled(rect, radius, Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b())));
+                let clipped = ui.painter_at(rect);
+                for layer in 0..4u8 {
+                    let k = f32::from(layer);
+                    let points: Vec<_> = (0..=48)
+                        .map(|i| {
+                            let u = i as f32 / 48.0;
+                            pos2(rect.left() + rect.width() * u, rect.center().y - 14.0 + k * 20.0 + (u * 9.0 + k * 1.7).sin() * 9.0)
+                        })
+                        .collect();
+                    clipped.add(egui::Shape::line(points, Stroke::new(2.2, theme::on_accent().gamma_multiply(0.22 - k * 0.04))));
+                }
+            }
+        }
+        if has_image {
+            // Тонкая рамка поверх картинки.
+            painter.rect_stroke(rect, radius, Stroke::new(1.0, theme::overlay(20)), StrokeKind::Inside);
+        }
+    }
+
+    fn banner_controls(&mut self, ui: &mut Ui, banner: Rect) {
+        let size = 34.0;
+        let button = Rect::from_min_size(pos2(banner.right() - size - 12.0, banner.top() + 12.0), vec2(size, size));
+        let response = ui.interact(button, ui.scope_id().with("banner-menu"), Sense::click());
+        ui.painter().circle_filled(button.center(), size / 2.0, Color32::from_black_alpha(if response.hovered() { 170 } else { 120 }));
+        icons::more(ui.painter(), button.center(), 18.0, Color32::WHITE);
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.profile.menu = !self.profile.menu;
+        }
+        if !self.profile.menu {
+            return;
+        }
+        // Действия выезжают слева от кнопки.
+        let has_banner = self.profile.banner.media().is_some();
+        let mut right = button.left() - 8.0;
+        let items: Vec<(&str, Action)> = if has_banner {
+            vec![("Убрать баннер", Action::ClearImage(Kind::Banner)), ("Выбрать фото или GIF…", Action::PickImage(Kind::Banner))]
+        } else {
+            vec![("Выбрать фото или GIF…", Action::PickImage(Kind::Banner))]
+        };
+        for (label, action) in items {
+            let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(14.0), Color32::WHITE);
+            let rect = Rect::from_min_size(pos2(right - galley.size().x - 28.0, button.top()), vec2(galley.size().x + 28.0, size));
+            let r = ui.interact(rect, ui.scope_id().with(label), Sense::click());
+            ui.painter().rect_filled(rect, size / 2.0, Color32::from_black_alpha(if r.hovered() { 190 } else { 140 }));
+            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.actions.push(action);
+                self.profile.menu = false;
+            }
+            right = rect.left() - 8.0;
+        }
+    }
+
+    fn paint_avatar(&mut self, ui: &mut Ui, rect: Rect, login: &str) {
+        let ctx = ui.ctx().clone();
+        let response = ui.interact(rect, ui.scope_id().with("avatar"), Sense::click());
+        let texture = match &mut self.profile.avatar {
+            Slot::Ready(m) => Some((m.current(&ctx, Kind::Avatar), m.aspect())),
+            _ => None,
+        };
+        let painter = ui.painter();
+        // Кольцо цвета страницы отделяет аватарку от баннера.
+        painter.circle_filled(rect.center(), rect.width() / 2.0 + 5.0, theme::solid_bg());
+        match texture {
+            Some((id, aspect)) => {
+                egui::Image::new((id, rect.size()))
+                    .uv(cover_uv(aspect, 1.0))
+                    .corner_radius(CornerRadius::same((rect.width() / 2.0) as u8))
+                    .paint_at(ui, rect);
+            }
+            None => {
+                painter.circle_filled(rect.center(), rect.width() / 2.0, theme::accent_dark());
+                let initial = login.chars().next().map(|c| c.to_uppercase().to_string());
+                match initial {
+                    Some(letter) => {
+                        painter.text(rect.center(), Align2::CENTER_CENTER, letter, FontId::proportional(44.0), theme::on_accent());
+                    }
+                    None => icons::profile(painter, rect.center(), 48.0, theme::on_accent()),
+                }
+            }
+        }
+        if response.hovered() {
+            painter.circle_filled(rect.center(), rect.width() / 2.0, Color32::from_black_alpha(110));
+            painter.text(rect.center(), Align2::CENTER_CENTER, "Сменить", FontId::proportional(14.0), Color32::WHITE);
+        }
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.actions.push(Action::PickImage(Kind::Avatar));
+        }
+    }
+
+    fn background_section(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Фон окна").size(20.0).color(theme::text()));
+        ui.add_space(6.0);
+        let has = self.profile.background.media().is_some();
+        let animated = self.profile.background.media().is_some_and(Media::animated);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if widgets::pill(ui, if has { "Сменить фон…" } else { "Выбрать фото или GIF…" }, true).clicked() {
+                self.actions.push(Action::PickImage(Kind::Background));
+            }
+            if has && widgets::pill(ui, "Убрать фон", false).clicked() {
+                self.actions.push(Action::ClearImage(Kind::Background));
+            }
+        });
+        ui.add_space(8.0);
+        if !has {
+            ui.label(
+                RichText::new("С фоном панели становятся полупрозрачными, а сквозь них видна картинка.")
+                    .size(13.0)
+                    .color(theme::text_weak()),
+            );
+            return;
+        }
+        let mut changed = false;
+        ui.spacing_mut().slider_width = 280.0;
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(vec2(190.0, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(RichText::new("Прозрачность панелей").color(theme::text_weak()));
+            });
+            let mut transparency = 1.0 - self.settings.panel_opacity;
+            if ui.add(egui::Slider::new(&mut transparency, 0.0..=0.75).show_value(false)).changed() {
+                self.settings.panel_opacity = 1.0 - transparency;
+                changed = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(vec2(190.0, 22.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.label(RichText::new("Затемнение фона").color(theme::text_weak()));
+            });
+            if ui.add(egui::Slider::new(&mut self.settings.bg_dim, 0.0..=0.85).show_value(false)).changed() {
+                changed = true;
+            }
+        });
+        if animated && ui.checkbox(&mut self.settings.bg_anim, "Анимировать GIF на фоне").changed() {
+            changed = true;
+        }
+        if animated {
+            ui.label(
+                RichText::new("Анимированный фон заметно грузит процессор: на слабом компьютере лучше отключить.")
+                    .size(12.5)
+                    .color(theme::text_faint()),
+            );
+        }
+        if changed {
+            self.settings_dirty();
+            self.ctx.request_repaint();
+        }
+    }
+
+    fn style_section(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(22.0, 26.0), Sense::hover());
+            icons::settings(ui.painter(), rect.center(), 18.0, theme::text_weak());
+            ui.label(RichText::new("Оформление").size(20.0).color(theme::text()));
+        });
+        ui.add_space(8.0);
+        let current = theme::style();
+        let width = ui.available_width();
+        let gap = 12.0;
+        let per_row = ((width + gap) / (190.0 + gap)).floor().max(1.0) as usize;
+        let card_w = (width - gap * (per_row as f32 - 1.0)) / per_row as f32;
+        for row in Style::ALL.chunks(per_row) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for style in row {
+                    let (rect, response) = ui.allocate_exact_size(vec2(card_w, 112.0), Sense::click());
+                    paint_style_card(ui, rect, *style, *style == current, response.hovered());
+                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && *style != current {
+                        self.actions.push(Action::SetStyle(*style));
+                    }
+                }
+            });
+            ui.add_space(gap - 8.0);
+        }
+        ui.add_space(8.0);
+        let own = self.icons_found;
+        let (_, set_name) = icons::set_for(current.id());
+        let folder = format!("icons\\{}\\", current.id());
+        ui.horizontal_wrapped(|ui| {
+            let text = if own == 0 {
+                format!("Значки: {set_name}. Свои — PNG в папке {folder} рядом с nota.exe.")
+            } else {
+                format!("Значки: свои {own} из {}, остальные — {set_name} ({folder}).", icons::NAMES.len())
+            };
+            ui.label(RichText::new(text).size(13.0).color(theme::text_weak()));
+            if widgets::pill(ui, "Перечитать", false).clicked() {
+                self.actions.push(Action::ReloadIcons);
+            }
+        });
+    }
+}
+
+/// Карточка стиля: цвета палитры и маленький макет окна.
+fn paint_style_card(ui: &Ui, rect: Rect, style: Style, selected: bool, hovered: bool) {
+    let p = style.palette();
+    let painter = ui.painter();
+    let radius = theme::r(14.0);
+    painter.rect_filled(rect, radius, theme::card());
+    // Макет: боковая панель, список, плеер.
+    let mock = Rect::from_min_max(rect.min + vec2(10.0, 10.0), pos2(rect.max.x - 10.0, rect.min.y + 66.0));
+    painter.rect_filled(mock, 8.0, p.canvas);
+    let gap = if p.floating { 3.0 } else { 0.0 };
+    let side = Rect::from_min_max(mock.min + vec2(gap, gap), pos2(mock.left() + mock.width() * 0.28, mock.bottom() - 10.0 - gap));
+    painter.rect_filled(side, if p.floating { 5.0 } else { 0.0 }, p.sidebar);
+    let main = Rect::from_min_max(pos2(side.right() + gap, mock.top() + gap), pos2(mock.right() - gap, mock.bottom() - 10.0 - gap));
+    painter.rect_filled(main, if p.floating { 5.0 } else { 0.0 }, p.bg);
+    let bar = Rect::from_min_max(pos2(mock.left() + gap, mock.bottom() - 10.0), pos2(mock.right() - gap, mock.bottom() - gap));
+    painter.rect_filled(bar, if p.floating { 3.0 } else { 0.0 }, p.bar);
+    for i in 0..3 {
+        let y = main.top() + 7.0 + i as f32 * 9.0;
+        painter.rect_filled(Rect::from_min_max(pos2(main.left() + 6.0, y), pos2(main.right() - 6.0 - i as f32 * 10.0, y + 4.0)), 2.0, p.card);
+    }
+    painter.rect_filled(Rect::from_min_max(pos2(side.left() + 5.0, side.top() + 7.0), pos2(side.right() - 5.0, side.top() + 13.0)), 3.0, p.selected);
+    painter.circle_filled(pos2(bar.center().x, bar.center().y), 2.5, p.accent);
+    painter.rect_filled(Rect::from_min_max(pos2(main.left() + 6.0, main.bottom() - 7.0), pos2(main.left() + 6.0 + main.width() * 0.4, main.bottom() - 4.0)), 1.5, p.accent);
+
+    painter.text(pos2(rect.left() + 14.0, rect.bottom() - 36.0), Align2::LEFT_TOP, style.label(), FontId::proportional(15.0), theme::text());
+    painter.text(pos2(rect.left() + 14.0, rect.bottom() - 18.0), Align2::LEFT_TOP, style.note(), FontId::proportional(11.5), theme::text_faint());
+    for (i, color) in [p.accent, p.bg, p.text].into_iter().enumerate() {
+        let c = pos2(rect.right() - 16.0 - i as f32 * 14.0, rect.bottom() - 16.0);
+        painter.circle_filled(c, 5.5, color);
+        painter.circle_stroke(c, 5.5, Stroke::new(1.0, theme::overlay(40)));
+    }
+    let stroke = if selected {
+        Stroke::new(2.0, theme::accent())
+    } else if hovered {
+        Stroke::new(1.0, theme::overlay(50))
+    } else {
+        Stroke::new(1.0, theme::overlay(16))
+    };
+    painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
+}

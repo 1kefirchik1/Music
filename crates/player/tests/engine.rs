@@ -11,7 +11,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use ym_api::{
     Account, AlbumRef, ApiError, ArtistRef, MusicApi, PlaylistInfo, Result, SearchResults, StreamInfo, Track,
-    TrackRef,
+    TrackRef, WaveBatch, WaveEvent, WaveSettings,
 };
 use ym_cache::AudioCache;
 use ym_player::{spawn, Command, Observer, Options, PlayerHandle, PlayerState, Repeat, Status};
@@ -59,6 +59,15 @@ impl MusicApi for FakeApi {
     async fn set_like(&self, _: &TrackRef, _: bool) -> Result<()> {
         unimplemented!()
     }
+    async fn wave_settings(&self, _: &str, _: &WaveSettings) -> Result<()> {
+        unimplemented!()
+    }
+    async fn wave_tracks(&self, _: &str, _: Option<&str>) -> Result<WaveBatch> {
+        unimplemented!()
+    }
+    async fn wave_feedback(&self, _: &str, _: &str, _: &WaveEvent) -> Result<()> {
+        unimplemented!()
+    }
     async fn stream(&self, track_id: &str) -> Result<StreamInfo> {
         if track_id == "nostream" {
             return Err(ApiError::NoStream);
@@ -72,7 +81,7 @@ fn track(id: &str, available: bool) -> Track {
         id: id.into(),
         title: format!("Трек {id}"),
         version: None,
-        artists: vec![ArtistRef { id: "1".into(), name: "Исполнитель".into() }],
+        artists: vec![ArtistRef { id: "1".into(), name: "Исполнитель".into(), cover: None }],
         album: Some(AlbumRef { id: "1".into(), title: "Альбом".into() }),
         duration_ms: 12_000,
         cover: None,

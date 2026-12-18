@@ -2,6 +2,8 @@
 pub struct ArtistRef {
     pub id: String,
     pub name: String,
+    /// Фото исполнителя (адрес с `%%` вместо размера), если сервис его прислал.
+    pub cover: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,4 +105,40 @@ pub struct StreamInfo {
     pub bitrate_kbps: u32,
     /// Только отрывок (обычно нет подписки Плюс).
     pub preview: bool,
+}
+
+/// Станция «Моя волна».
+pub const WAVE_STATION: &str = "user:onyourwave";
+
+/// Настройки «Моей волны»; значения те же, что в официальном клиенте.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaveSettings {
+    /// `all`, `fun`, `active`, `calm`, `sad`.
+    pub mood: String,
+    /// `default`, `favorite`, `discover`, `popular`.
+    pub diversity: String,
+    /// `any`, `russian`, `not-russian`.
+    pub language: String,
+}
+
+impl Default for WaveSettings {
+    fn default() -> Self {
+        Self { mood: "all".into(), diversity: "default".into(), language: "any".into() }
+    }
+}
+
+/// Порция треков станции. `batch_id` нужен для отчётов о прослушивании.
+#[derive(Clone, Debug, Default)]
+pub struct WaveBatch {
+    pub tracks: Vec<Track>,
+    pub batch_id: String,
+}
+
+/// Что произошло с треком станции: по этому сервис подбирает следующие.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WaveEvent {
+    RadioStarted,
+    TrackStarted { track_id: String },
+    TrackFinished { track_id: String, seconds: f64 },
+    Skip { track_id: String, seconds: f64 },
 }
