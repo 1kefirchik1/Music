@@ -1,4 +1,4 @@
-//! Оформление: шесть стилей, цвета, шрифты, отступы. Палитра выбирается на лету.
+//! Оформление: семь стилей, цвета, шрифты, отступы. Палитра выбирается на лету.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
@@ -13,10 +13,11 @@ pub enum Style {
     Paper,
     Ocean,
     Hybrid,
+    Sun,
 }
 
 impl Style {
-    pub const ALL: [Style; 6] = [Style::Nota, Style::Sunset, Style::Neon, Style::Paper, Style::Ocean, Style::Hybrid];
+    pub const ALL: [Style; 7] = [Style::Nota, Style::Sunset, Style::Neon, Style::Paper, Style::Ocean, Style::Hybrid, Style::Sun];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -26,6 +27,7 @@ impl Style {
             Style::Paper => "paper",
             Style::Ocean => "ocean",
             Style::Hybrid => "hybrid",
+            Style::Sun => "sun",
         }
     }
 
@@ -37,6 +39,7 @@ impl Style {
             Style::Paper => "Бумага",
             Style::Ocean => "Океан",
             Style::Hybrid => "Гибрид",
+            Style::Sun => "Солнце",
         }
     }
 
@@ -48,6 +51,7 @@ impl Style {
             Style::Paper => "светлый, чернильный",
             Style::Ocean => "глубокий синий, мята",
             Style::Hybrid => "плавающие панели, лайм",
+            Style::Sun => "графит, жёлтый",
         }
     }
 
@@ -90,7 +94,7 @@ const fn c(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-static PALETTES: [Palette; 6] = [
+static PALETTES: [Palette; 7] = [
     // Нота
     Palette {
         light: false, floating: false, round: 1.0, canvas: c(0x121217),
@@ -138,6 +142,14 @@ static PALETTES: [Palette; 6] = [
         selected: c(0x262B12), accent: c(0xC6F432), accent_hover: c(0xD6FF4D), accent_dark: c(0xA5D11C),
         on_accent: c(0x10140A), text: c(0xFFFFFF), text_weak: c(0xA7A7A7), text_faint: c(0x6A6A6A),
         heart: c(0xFF4D6D), danger: c(0xFF6E6E), warn: c(0xFFB44D),
+    },
+    // Солнце
+    Palette {
+        light: false, floating: false, round: 1.1, canvas: c(0x141414),
+        bg: c(0x141414), sidebar: c(0x0D0D0D), bar: c(0x1A1A1A), card: c(0x232323), hover: c(0x2B2B2B),
+        selected: c(0x3A3219), accent: c(0xFFD21F), accent_hover: c(0xFFE04D), accent_dark: c(0xE6B800),
+        on_accent: c(0x141100), text: c(0xF5F5F5), text_weak: c(0xA3A3A3), text_faint: c(0x6C6C6C),
+        heart: c(0xFF5470), danger: c(0xFF6E6E), warn: c(0xFFB44D),
     },
 ];
 
@@ -230,7 +242,7 @@ pub fn solid_bg() -> Color32 {
 }
 
 pub fn style() -> Style {
-    Style::ALL[usize::from(CURRENT.load(Ordering::Relaxed)).min(5)]
+    Style::ALL[usize::from(CURRENT.load(Ordering::Relaxed)).min(Style::ALL.len() - 1)]
 }
 
 pub fn p() -> &'static Palette {

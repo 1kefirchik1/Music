@@ -42,6 +42,16 @@ pub struct YandexApi {
     next_slot: tokio::sync::Mutex<Instant>,
     /// (токен, uid): uid перестаёт действовать при смене аккаунта.
     uid: tokio::sync::Mutex<Option<(String, u64)>>,
+    wave: std::sync::Mutex<WaveSession>,
+}
+
+/// Открытая сессия «Моей волны».
+#[derive(Default)]
+struct WaveSession {
+    settings: WaveSettings,
+    id: Option<String>,
+    /// Треки, уже отданные в этой сессии: сервер не повторяет их.
+    played: Vec<String>,
 }
 
 impl YandexApi {
@@ -52,6 +62,7 @@ impl YandexApi {
             base: base.into(),
             next_slot: tokio::sync::Mutex::new(Instant::now()),
             uid: tokio::sync::Mutex::new(None),
+            wave: std::sync::Mutex::new(WaveSession::default()),
         }
     }
 
@@ -444,55 +455,92 @@ impl MusicApi for YandexApi {
         Ok(())
     }
 
-    async fn wave_settings(&self, station: &str, settings: &WaveSettings) -> Result<()> {
-        let body = serde_json::json!({
-            "moodEnergy": settings.mood,
-            "diversity": settings.diversity,
-            "language": settings.language,
-            "type": "rotor",
-        });
-        self.call(Method::POST, &format!("/rotor/station/{station}/settings3"), &[], Body::Json(body))
-            .await?;
+    async fn wave_settings(&self, _station: &str, settings: &WaveSettings) -> Result<()> {
+        // Настройки уходят в новую сессию радио: старая сессия больше не нужна.
+        let mut wave = self.wave.lock().unwrap();
+        wave.settings = settings.clone();
+        wave.id = None;
+        wave.played.clear();
         Ok(())
     }
 
     async fn wave_tracks(&self, station: &str, after: Option<&str>) -> Result<WaveBatch> {
-        // Как в официальном клиенте: первая порция с `settings2`, дальше — «после такого-то трека».
-        let query = match after {
-            Some(track) => vec![("queue", track.to_owned())],
-            None => vec![("settings2", "True".to_owned())],
+        // Радио работает через сессии: первая порция открывает сессию, дальше — «следующие».
+        let (settings, id, played) = {
+            let wave = self.wave.lock().unwrap();
+            (wave.settings.clone(), wave.id.clone(), wave.played.clone())
         };
-        let mut result: Value = self
-            .get(&format!("/rotor/station/{station}/tracks"), &query)
-            .await?;
+        let mut result = Value::Null;
+        if let (Some(id), Some(_)) = (id, after) {
+            let body = serde_json::json!({ "queue": played });
+            let next = self
+                .call(Method::POST, &format!("/rotor/session/{id}/tracks"), &[], Body::Json(body))
+                .await?;
+            if next["unknownSession"].as_bool() != Some(true) {
+                result = next;
+            }
+        }
+        let mut session_id = None;
+        if result.is_null() {
+            let mut seeds = vec![station.to_owned()];
+            for (seed, value, default) in [
+                ("settingMoodEnergy", &settings.mood, "all"),
+                ("settingDiversity", &settings.diversity, "default"),
+                ("settingLanguage", &settings.language, "any"),
+            ] {
+                if value != default {
+                    seeds.push(format!("{seed}:{value}"));
+                }
+            }
+            let body = serde_json::json!({ "seeds": seeds, "includeTracksInResponse": true });
+            result = self.call(Method::POST, "/rotor/session/new", &[], Body::Json(body)).await?;
+            session_id = result["radioSessionId"].as_str().map(str::to_owned);
+            if session_id.is_none() {
+                return Err(ApiError::Decode("сервер не открыл сессию радио".into()));
+            }
+        }
         let batch_id = result["batchId"].as_str().unwrap_or_default().to_owned();
         let items: Vec<Value> = decode(result["sequence"].take()).unwrap_or_default();
-        let tracks = items
-            .into_iter()
-            .filter_map(|mut item| match item["track"].take() {
-                Value::Null => None,
-                track => Some(track),
-            })
-            .collect();
-        Ok(WaveBatch { tracks: self.track_list(tracks), batch_id })
+        let tracks = self.track_list(
+            items
+                .into_iter()
+                .filter_map(|mut item| match item["track"].take() {
+                    Value::Null => None,
+                    track => Some(track),
+                })
+                .collect(),
+        );
+        let mut wave = self.wave.lock().unwrap();
+        if let Some(id) = session_id {
+            wave.id = Some(id);
+            wave.played.clear();
+        }
+        wave.played.extend(tracks.iter().map(|t| t.id.clone()));
+        let excess = wave.played.len().saturating_sub(300);
+        wave.played.drain(..excess);
+        Ok(WaveBatch { tracks, batch_id })
     }
 
-    async fn wave_feedback(&self, station: &str, batch_id: &str, event: &WaveEvent) -> Result<()> {
+    async fn wave_feedback(&self, _station: &str, batch_id: &str, event: &WaveEvent) -> Result<()> {
+        let Some(id) = self.wave.lock().unwrap().id.clone() else { return Ok(()) };
         let (kind, track, seconds) = match event {
             WaveEvent::RadioStarted => ("radioStarted", None, None),
             WaveEvent::TrackStarted { track_id } => ("trackStarted", Some(track_id), None),
             WaveEvent::TrackFinished { track_id, seconds } => ("trackFinished", Some(track_id), Some(*seconds)),
             WaveEvent::Skip { track_id, seconds } => ("skip", Some(track_id), Some(*seconds)),
         };
-        let mut body = serde_json::json!({ "type": kind, "timestamp": iso_now() });
+        let mut event = serde_json::json!({ "type": kind, "timestamp": iso_now() });
         if let Some(track) = track {
-            body["trackId"] = Value::String(track.clone());
+            event["trackId"] = Value::String(track.clone());
         }
         if let Some(seconds) = seconds.filter(|s| *s > 0.0) {
-            body["totalPlayedSeconds"] = serde_json::json!((seconds * 10.0).round() / 10.0);
+            event["totalPlayedSeconds"] = serde_json::json!((seconds * 10.0).round() / 10.0);
         }
-        let query = if batch_id.is_empty() { Vec::new() } else { vec![("batch-id", batch_id.to_owned())] };
-        self.call(Method::POST, &format!("/rotor/station/{station}/feedback"), &query, Body::Json(body))
+        let mut body = serde_json::json!({ "event": event });
+        if !batch_id.is_empty() {
+            body["batchId"] = Value::String(batch_id.to_owned());
+        }
+        self.call(Method::POST, &format!("/rotor/session/{id}/feedback"), &[], Body::Json(body))
             .await?;
         Ok(())
     }

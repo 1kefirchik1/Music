@@ -84,8 +84,10 @@ fn route(base: &str, line: &str, token: &str, body: &str) -> (u16, String) {
         ok(r#"{"result":[{"id":"1","title":"One","albums":[{"id":2}]},{"id":3,"title":"Two"}]}"#)
     } else if line.starts_with("GET /tracks/1/download-info") {
         (200, format!(r#"{{"result":[{{"codec":"mp3","bitrateInKbps":320,"downloadInfoUrl":"{base}/info.xml"}}]}}"#))
-    } else if line.starts_with("GET /rotor/station/user:onyourwave/tracks") {
-        ok(r#"{"result":{"batchId":"b1.7","sequence":[{"type":"track","track":{"id":"10","title":"W1"},"liked":false},{"type":"track","track":{"id":"11","title":"W2"}}]}}"#)
+    } else if line.starts_with("POST /rotor/session/new") {
+        ok(r#"{"result":{"radioSessionId":"s1","batchId":"b1.7","sequence":[{"type":"track","track":{"id":"10","title":"W1"},"liked":false},{"type":"track","track":{"id":"11","title":"W2"}}]}}"#)
+    } else if line.starts_with("POST /rotor/session/s1/tracks") {
+        ok(r#"{"result":{"batchId":"b1.8","sequence":[{"type":"track","track":{"id":"12","title":"W3"}}]}}"#)
     } else if line.starts_with("GET /search?") {
         if line.contains("Paper") {
             ok(r#"{"result":{"tracks":{"results":[{"id":"7","title":"Paper Moons","artists":[{"id":1,"name":"Lumen Hall"}],"albums":[{"id":70}]}]}}}"#)
@@ -100,7 +102,7 @@ fn route(base: &str, line: &str, token: &str, body: &str) -> (u16, String) {
         ok(r#"{"result":{"kind":9,"revision":2}}"#)
     } else if line.starts_with("POST /users/42/likes/tracks/add-multiple") {
         ok(r#"{"result":{"revision":5}}"#)
-    } else if line.starts_with("POST /rotor/station/user:onyourwave/") {
+    } else if line.starts_with("POST /rotor/session/s1/feedback") {
         ok(r#"{"result":"ok"}"#)
     } else {
         (404, r#"{"error":{"message":"not found"}}"#.into())
@@ -178,10 +180,13 @@ async fn wave_requests_match_the_official_client() {
         .unwrap();
 
     let log = log.lock().unwrap().join("\n");
-    assert!(log.contains(r#""moodEnergy":"calm""#) && log.contains(r#""language":"any""#), "{log}");
-    assert!(log.contains("/tracks?settings2=True "), "{log}");
-    assert!(log.contains("/tracks?queue=11 "), "{log}");
-    assert!(log.contains("/feedback?batch-id=b1.7 "), "{log}");
+    assert!(log.contains("POST /rotor/session/new "), "{log}");
+    assert!(log.contains(r#""seeds":["user:onyourwave","settingMoodEnergy:calm"]"#), "{log}");
+    assert!(log.contains(r#""includeTracksInResponse":true"#), "{log}");
+    assert!(log.contains("POST /rotor/session/s1/tracks "), "{log}");
+    assert!(log.contains(r#""queue":["10","11"]"#), "{log}");
+    assert!(log.contains("POST /rotor/session/s1/feedback "), "{log}");
+    assert!(log.contains(r#""batchId":"b1.7""#), "{log}");
     assert!(log.contains(r#""type":"trackStarted""#) && log.contains(r#""trackId":"10""#), "{log}");
     assert!(log.contains(r#""type":"skip""#) && log.contains(r#""totalPlayedSeconds":12.3"#), "{log}");
 }

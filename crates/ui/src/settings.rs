@@ -14,7 +14,7 @@ pub struct Settings {
     /// Крестик окна прячет приложение в трей, а не закрывает.
     pub close_to_tray: bool,
     pub window: Option<[f32; 2]>,
-    /// Идентификатор стиля: `nota`, `sunset`, `neon`, `paper`, `ocean`, `hybrid`.
+    /// Идентификатор стиля: `nota`, `sunset`, `neon`, `paper`, `ocean`, `hybrid`, `sun`.
     pub style: String,
     /// Настройки «Моей волны»: настроение, новизна, язык.
     pub wave: [String; 3],
