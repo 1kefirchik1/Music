@@ -1,0 +1,56 @@
+name: Сборка Ноты для Windows
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Кэш сборки
+        uses: Swatinem/rust-cache@v2
+
+      - name: Тесты
+        run: cargo test --workspace
+
+      - name: Сборка nota.exe
+        run: cargo build --release -p ym-client
+
+      - name: Установщик (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "installer\nota.iss"
+          if (-not (Test-Path "installer\Output\Nota-Setup.exe")) { throw "установщик не собрался" }
+
+      - name: Сохранить установщик
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nota-Setup
+          path: installer/Output/Nota-Setup.exe
+
+      - name: Сохранить nota.exe (без установки)
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nota-portable
+          path: target/release/nota.exe
+
+      - name: Выпустить релиз
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            installer/Output/Nota-Setup.exe
+            target/release/nota.exe
