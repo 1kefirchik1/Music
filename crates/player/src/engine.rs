@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 use ym_api::{ApiError, MusicApi, Track};
 use ym_cache::{AudioCache, CachedTrack};
 
+use crate::effects::{EffectSettings, Effects};
 use crate::queue::{Queue, Repeat};
 use crate::stream::StreamBuffer;
 
@@ -107,11 +108,17 @@ enum Message {
 pub struct PlayerHandle {
     messages: Sender<Message>,
     state: Arc<Mutex<PlayerState>>,
+    effects: Arc<Effects>,
 }
 
 impl PlayerHandle {
     pub fn send(&self, command: Command) {
         let _ = self.messages.send(Message::Command(command));
+    }
+
+    /// Эквалайзер и прочая обработка звука.
+    pub fn effects(&self) -> &Arc<Effects> {
+        &self.effects
     }
 
     pub fn state(&self) -> PlayerState {
@@ -135,9 +142,11 @@ pub fn spawn(
         repeat: options.repeat,
         ..PlayerState::default()
     }));
+    let effects = Effects::new(EffectSettings::default());
     let handle = PlayerHandle {
         messages: messages.clone(),
         state: state.clone(),
+        effects: effects.clone(),
     };
     let for_observer = handle.clone();
     std::thread::Builder::new()
@@ -170,6 +179,8 @@ pub fn spawn(
                 start_paused: false,
                 resume_at: None,
                 published: None,
+                effects,
+                applied_speed: 1.0,
             };
             engine.run(inbox);
         })
@@ -221,6 +232,8 @@ struct Engine {
     start_paused: bool,
     resume_at: Option<Duration>,
     published: Option<Fingerprint>,
+    effects: Arc<Effects>,
+    applied_speed: f32,
 }
 
 impl Engine {
@@ -236,8 +249,20 @@ impl Engine {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
+            self.sync_speed();
             self.check_finished();
             self.publish();
+        }
+    }
+
+    /// Скорость меняется из интерфейса, поэтому сверяем её каждый такт.
+    fn sync_speed(&mut self) {
+        let wanted = self.effects.speed();
+        if (wanted - self.applied_speed).abs() > 1e-3 {
+            if let Some(player) = &self.player {
+                player.set_speed(wanted);
+            }
+            self.applied_speed = wanted;
         }
     }
 
@@ -510,7 +535,9 @@ impl Engine {
         if self.start_paused {
             player.pause();
         }
-        player.append(decoder);
+        player.append(self.effects.wrap(decoder));
+        self.applied_speed = self.effects.speed();
+        player.set_speed(self.applied_speed);
         self.status = if self.start_paused {
             Status::Paused
         } else {

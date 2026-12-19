@@ -84,6 +84,14 @@ fn route(base: &str, line: &str, token: &str, body: &str) -> (u16, String) {
         ok(r#"{"result":[{"id":"1","title":"One","albums":[{"id":2}]},{"id":3,"title":"Two"}]}"#)
     } else if line.starts_with("GET /tracks/1/download-info") {
         (200, format!(r#"{{"result":[{{"codec":"mp3","bitrateInKbps":320,"downloadInfoUrl":"{base}/info.xml"}}]}}"#))
+    } else if line.starts_with("POST /rotor/session/new") && (body.contains("track:5") || body.contains("track:6")) {
+        (500, r#"{"error":"down"}"#.into())
+    } else if line.starts_with("GET /rotor/station/track:6/tracks") {
+        ok(r#"{"result":{"batchId":"old.1","sequence":[{"type":"track","track":{"id":"60","title":"Old channel"}}]}}"#)
+    } else if line.starts_with("GET /rotor/station/track:5/tracks") {
+        (404, r#"{"error":"gone"}"#.into())
+    } else if line.starts_with("GET /tracks/5/similar") {
+        ok(r#"{"result":{"track":{"id":"5","title":"Seed"},"similarTracks":[{"id":"51","title":"Like 1"},{"id":"52","title":"Like 2"},{"id":"5","title":"Seed"}]}}"#)
     } else if line.starts_with("POST /rotor/session/new") {
         ok(r#"{"result":{"radioSessionId":"s1","batchId":"b1.7","sequence":[{"type":"track","track":{"id":"10","title":"W1"},"liked":false},{"type":"track","track":{"id":"11","title":"W2"}}]}}"#)
     } else if line.starts_with("POST /rotor/session/s1/tracks") {
@@ -230,4 +238,37 @@ async fn import_builds_a_playlist() {
     assert!(log.contains("kind=9&revision=1&diff="), "{log}");
     assert!(log.contains("%22albumId%22%3A%2270%22") && log.contains("%22at%22%3A0"), "{log}");
     assert!(log.contains("track-ids=7%3A70"), "{log}");
+}
+
+#[tokio::test]
+async fn wave_falls_back_to_other_radio_modes() {
+    let log: Log = Log::default();
+    let base = serve(log.clone()).await;
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let store = Arc::new(MemoryStore::with(Token {
+        access_token: "new".into(),
+        refresh_token: None,
+        expires_at: u64::MAX,
+    }));
+    let session = Arc::new(Session::new(OAuthClient::new(http.clone(), base.clone()), store));
+    let api = YandexApi::new(http, session, base);
+
+    // Сессии не работают, старый канал отвечает.
+    let batch = api.wave_tracks("track:6", None).await.unwrap();
+    assert_eq!(batch.tracks[0].id, "60");
+    assert!(batch.note.unwrap().contains("запасной канал"));
+
+    // Не работает ничего, кроме «похожих»: волна начинается с самого трека, без повторов.
+    let batch = api.wave_tracks("track:5", None).await.unwrap();
+    let ids: Vec<_> = batch.tracks.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids[0], "5");
+    assert_eq!(ids.len(), 3, "{ids:?}");
+    assert!(batch.note.unwrap().contains("похожих"));
+    // Подгрузка уже не возвращает то, что играло.
+    let more = api.wave_tracks("track:5", Some("52")).await.unwrap_err();
+    assert!(more.to_string().contains("не вернуло"), "{more}");
+
+    // Обычная волна всё ещё идёт через сессию и без пометки.
+    let batch = api.wave_tracks("user:onyourwave", None).await.unwrap();
+    assert!(batch.note.is_none());
 }

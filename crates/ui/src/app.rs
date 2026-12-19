@@ -65,6 +65,7 @@ pub(crate) enum View {
     Profile,
     Now,
     Transfer,
+    Sound,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -129,6 +130,7 @@ pub(crate) enum Msg {
     Search(u64, Result<SearchResults, Failure>),
     LikeFailed { id: String, liked: bool, text: String },
     WaveBatch { token: u64, kind: Fetch, result: Result<WaveBatch, Failure> },
+    WaveFound(Result<Vec<Track>, Failure>),
     Picked(Kind, Option<std::path::PathBuf>),
     TransferPicked(Option<std::path::PathBuf>),
     TransferText { name: String, result: Result<String, String> },
@@ -158,6 +160,8 @@ pub(crate) enum Action {
     Logout,
     SetCloseToTray(bool),
     WaveStart,
+    /// Волна, похожая на выбранный трек.
+    WaveFromTrack(Box<Track>),
     WaveSetting(usize, &'static str),
     SetStyle(Style),
     PickImage(Kind),
@@ -233,6 +237,7 @@ impl NotaApp {
         let Services { runtime, http, session, api, player, hooks, settings } = services;
         let (tx, rx) = mpsc::channel();
         let state = player.state();
+        player.effects().set((&settings.sound).into());
         let mut app = Self {
             covers: Covers::new(ctx.clone(), http, runtime.clone()),
             ctx,
@@ -473,7 +478,7 @@ impl NotaApp {
                 }
             }
             View::Search => self.search.focus = true,
-            View::Queue | View::Wave | View::Profile | View::Now | View::Transfer => {}
+            View::Queue | View::Wave | View::Profile | View::Now | View::Transfer | View::Sound => {}
             other => {
                 if let Some(key) = Self::list_key(&other) {
                     if matches!(self.lists.get(&key), None | Some(Loadable::Idle | Loadable::Failed(_))) {
@@ -489,7 +494,7 @@ impl NotaApp {
             View::Liked => self.load_liked(),
             View::Playlists => self.load_playlists(),
             View::Search => self.run_search(),
-            View::Queue | View::Wave | View::Profile | View::Now | View::Transfer => {}
+            View::Queue | View::Wave | View::Profile | View::Now | View::Transfer | View::Sound => {}
             other => {
                 if let Some(key) = Self::list_key(&other) {
                     self.load_tracks(key);
@@ -513,7 +518,7 @@ impl NotaApp {
         });
     }
 
-    fn navigate(&mut self, view: View, keep_history: bool) {
+    pub(crate) fn navigate(&mut self, view: View, keep_history: bool) {
         if self.view == view {
             return;
         }
@@ -632,6 +637,7 @@ impl NotaApp {
                 self.toast(format!("Не удалось изменить «Мне нравится»: {text}"), true);
             }
             Msg::WaveBatch { token, kind, result } => self.on_wave_batch(token, kind, result),
+            Msg::WaveFound(result) => self.on_wave_found(result),
             Msg::Picked(kind, path) => {
                 if let Some(path) = path {
                     self.import_media(kind, path);
@@ -715,6 +721,7 @@ impl NotaApp {
                 self.settings_changed = Some(Instant::now());
             }
             Action::WaveStart => self.wave_start(),
+            Action::WaveFromTrack(track) => self.wave_start_track(&track),
             Action::WaveSetting(index, value) => self.wave_set(index, value),
             Action::SetStyle(style) => {
                 theme::set_style(&self.ctx, style);

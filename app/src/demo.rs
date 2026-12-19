@@ -329,7 +329,7 @@ impl MusicApi for DemoApi {
         let pool: Vec<&Track> = self.tracks.iter().filter(|t| t.available && t.id != PREVIEW_ONLY).collect();
         let start = (n * 5 + usize::from(after.is_some()) * 2) % pool.len();
         let tracks = (0..5).map(|i| pool[(start + i * 3) % pool.len()].clone()).collect();
-        Ok(WaveBatch { tracks, batch_id: format!("demo-batch-{n}") })
+        Ok(WaveBatch { tracks, batch_id: format!("demo-batch-{n}"), note: None })
     }
 
     async fn wave_feedback(&self, _: &str, batch_id: &str, event: &WaveEvent) -> ApiResult<()> {

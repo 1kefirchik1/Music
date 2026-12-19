@@ -11,6 +11,7 @@ mod now;
 mod player_bar;
 mod profile;
 mod settings;
+mod sound;
 mod theme;
 mod transfer;
 mod views;

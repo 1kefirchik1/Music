@@ -77,6 +77,9 @@ impl NotaApp {
                                 });
                             }
                         }
+                        if widgets::pill(ui, "Волна по треку", false).clicked() {
+                            this.actions.push(Action::WaveFromTrack(Box::new((*track).clone())));
+                        }
                         if let Some(artist) = track.artists.first() {
                             if widgets::pill(ui, "К исполнителю", false).clicked() {
                                 this.actions.push(Action::OpenArtist { id: artist.id.clone(), name: artist.name.clone(), cover: artist.cover.clone() });

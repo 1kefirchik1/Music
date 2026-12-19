@@ -165,6 +165,10 @@ fn track_row(ui: &mut Ui, lc: &mut ListCtx, tracks: &Arc<Vec<Track>>, index: usi
                 ui.close();
             }
         }
+        if playable && ui.button("Включить волну по треку").clicked() {
+            lc.actions.push(Action::WaveFromTrack(Box::new(track.clone())));
+            ui.close();
+        }
         if let Some(album) = &track.album {
             if ui.button("Открыть альбом").clicked() {
                 lc.actions.push(Action::OpenAlbum { id: album.id.clone(), title: album.title.clone(), cover: track.cover.clone() });

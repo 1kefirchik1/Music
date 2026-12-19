@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use ym_player::EffectSettings;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -26,6 +27,37 @@ pub struct Settings {
     pub panel_opacity: f32,
     pub bg_dim: f32,
     pub bg_anim: bool,
+    /// Эквалайзер и прочая обработка звука.
+    pub sound: SoundSettings,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundSettings {
+    pub enabled: bool,
+    pub preamp_db: f32,
+    pub bands_db: [f32; 10],
+    pub width: f32,
+    pub haas_ms: f32,
+    pub speed: f32,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        EffectSettings::default().into()
+    }
+}
+
+impl From<EffectSettings> for SoundSettings {
+    fn from(e: EffectSettings) -> Self {
+        Self { enabled: e.enabled, preamp_db: e.preamp_db, bands_db: e.bands_db, width: e.width, haas_ms: e.haas_ms, speed: e.speed }
+    }
+}
+
+impl From<&SoundSettings> for EffectSettings {
+    fn from(s: &SoundSettings) -> Self {
+        Self { enabled: s.enabled, preamp_db: s.preamp_db, bands_db: s.bands_db, width: s.width, haas_ms: s.haas_ms, speed: s.speed }.clamped()
+    }
 }
 
 impl Default for Settings {
@@ -36,7 +68,7 @@ impl Default for Settings {
             repeat: 0,
             close_to_tray: true,
             window: None,
-            style: "nota".into(),
+            style: "sun".into(),
             wave: ["all".into(), "default".into(), "any".into()],
             avatar: None,
             banner: None,
@@ -44,6 +76,7 @@ impl Default for Settings {
             panel_opacity: 0.78,
             bg_dim: 0.3,
             bg_anim: true,
+            sound: SoundSettings::default(),
         }
     }
 }
@@ -95,6 +128,7 @@ impl Settings {
                 *name = None;
             }
         }
+        self.sound = SoundSettings::from(EffectSettings::from(&self.sound));
         self.window = self
             .window
             .filter(|[w, h]| w.is_finite() && h.is_finite() && *w >= 400.0 && *h >= 300.0 && *w <= 10_000.0 && *h <= 10_000.0);
@@ -120,6 +154,15 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repairs_sound_settings() {
+        let parsed: Settings = serde_json::from_str(r#"{"sound": {"preamp_db": 99.0, "speed": 0.0, "bands_db": [50,0,0,0,0,0,0,0,0,-50]}}"#).unwrap();
+        let fixed = parsed.sanitized();
+        assert_eq!((fixed.sound.preamp_db, fixed.sound.speed), (12.0, 0.5));
+        assert_eq!((fixed.sound.bands_db[0], fixed.sound.bands_db[9]), (12.0, -12.0));
+        assert!(fixed.sound.enabled);
+    }
 
     #[test]
     fn repairs_bad_values_and_tolerates_missing_fields() {

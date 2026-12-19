@@ -33,7 +33,7 @@ impl Style {
 
     pub fn label(self) -> &'static str {
         match self {
-            Style::Nota => "Нота",
+            Style::Nota => "Фиолет",
             Style::Sunset => "Закат",
             Style::Neon => "Неон",
             Style::Paper => "Бумага",
@@ -145,9 +145,9 @@ static PALETTES: [Palette; 7] = [
     },
     // Солнце
     Palette {
-        light: false, floating: false, round: 1.1, canvas: c(0x141414),
-        bg: c(0x141414), sidebar: c(0x0D0D0D), bar: c(0x1A1A1A), card: c(0x232323), hover: c(0x2B2B2B),
-        selected: c(0x3A3219), accent: c(0xFFD21F), accent_hover: c(0xFFE04D), accent_dark: c(0xE6B800),
+        light: false, floating: false, round: 1.2, canvas: c(0x000000),
+        bg: c(0x000000), sidebar: c(0x000000), bar: c(0x0C0C0C), card: c(0x1A1A1A), hover: c(0x242424),
+        selected: c(0x2B2B2B), accent: c(0xFFE500), accent_hover: c(0xFFEE55), accent_dark: c(0xE6CE00),
         on_accent: c(0x141100), text: c(0xF5F5F5), text_weak: c(0xA3A3A3), text_faint: c(0x6C6C6C),
         heart: c(0xFF5470), danger: c(0xFF6E6E), warn: c(0xFFB44D),
     },

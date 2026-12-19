@@ -1,6 +1,7 @@
 //! Реализация [`MusicApi`] для Яндекс Музыки. Адреса и форматы сверены с
 //! открытой библиотекой MarshalX/yandex-music-api.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,9 +46,43 @@ pub struct YandexApi {
     wave: std::sync::Mutex<WaveSession>,
 }
 
+/// Как сейчас добывается радио, от лучшего способа к запасному.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum WaveMode {
+    #[default]
+    Sessions = 0,
+    Station = 1,
+    Similar = 2,
+}
+
+impl WaveMode {
+    fn note(self) -> Option<&'static str> {
+        match self {
+            WaveMode::Sessions => None,
+            WaveMode::Station => Some("Основное радио не отвечает, играет запасной канал"),
+            WaveMode::Similar => Some("Радио недоступно: играет подборка похожих треков"),
+        }
+    }
+}
+
+/// Небольшое перемешивание без внешних библиотек: порядок важен только «на вид».
+fn shuffle<T>(items: &mut [T]) {
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(88172645463325252, |d| d.as_nanos() as u64)
+        | 1;
+    for i in (1..items.len()).rev() {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        items.swap(i, (seed % (i as u64 + 1)) as usize);
+    }
+}
+
 /// Открытая сессия «Моей волны».
 #[derive(Default)]
 struct WaveSession {
+    mode: WaveMode,
     settings: WaveSettings,
     id: Option<String>,
     /// Треки, уже отданные в этой сессии: сервер не повторяет их.
@@ -175,6 +210,123 @@ impl YandexApi {
             .into_iter()
             .map(|t| t.into_model(self.scheme()))
             .collect()
+    }
+
+    /// Радио через сессии: так работает «Моя волна» сейчас.
+    async fn wave_sessions(&self, station: &str, after: Option<&str>) -> Result<WaveBatch> {
+        let (settings, id, played) = {
+            let wave = self.wave.lock().unwrap();
+            (wave.settings.clone(), wave.id.clone(), wave.played.clone())
+        };
+        let mut result = Value::Null;
+        if let (Some(id), Some(_)) = (id, after) {
+            let body = serde_json::json!({ "queue": played });
+            let next = self
+                .call(Method::POST, &format!("/rotor/session/{id}/tracks"), &[], Body::Json(body))
+                .await?;
+            if next["unknownSession"].as_bool() != Some(true) {
+                result = next;
+            }
+        }
+        let mut opened = None;
+        if result.is_null() {
+            let mut seeds = vec![station.to_owned()];
+            for (seed, value, default) in [
+                ("settingMoodEnergy", &settings.mood, "all"),
+                ("settingDiversity", &settings.diversity, "default"),
+                ("settingLanguage", &settings.language, "any"),
+            ] {
+                if value != default {
+                    seeds.push(format!("{seed}:{value}"));
+                }
+            }
+            let body = serde_json::json!({ "seeds": seeds, "includeTracksInResponse": true });
+            result = self.call(Method::POST, "/rotor/session/new", &[], Body::Json(body)).await?;
+            opened = result["radioSessionId"].as_str().map(str::to_owned);
+            if opened.is_none() {
+                return Err(ApiError::Decode("сервер не открыл сессию радио".into()));
+            }
+        }
+        let batch = self.wave_batch(&mut result);
+        if let Some(id) = opened {
+            let mut wave = self.wave.lock().unwrap();
+            wave.id = Some(id);
+            wave.played.clear();
+        }
+        Ok(batch)
+    }
+
+    /// Прежний способ: станция без сессии. Если сервис его ещё держит, подойдёт.
+    async fn wave_station(&self, station: &str, after: Option<&str>) -> Result<WaveBatch> {
+        let mut query = vec![("settings2", "true".to_owned())];
+        if let Some(after) = after {
+            query.push(("queue", after.to_owned()));
+        }
+        let mut result = self
+            .call(Method::GET, &format!("/rotor/station/{station}/tracks"), &query, Body::None)
+            .await?;
+        // Отчёты по такому каналу не шлём, поэтому сессия не нужна.
+        self.wave.lock().unwrap().id = None;
+        Ok(self.wave_batch(&mut result))
+    }
+
+    /// Запасной вариант без радио: треки, похожие на выбранный или на лайки.
+    async fn wave_similar(&self, station: &str, after: Option<&str>) -> Result<WaveBatch> {
+        self.wave.lock().unwrap().id = None;
+        let played: HashSet<String> = self.wave.lock().unwrap().played.iter().cloned().collect();
+        let seeds: Vec<String> = match station.strip_prefix("track:") {
+            Some(id) => vec![id.to_owned()],
+            None => {
+                let mut liked: Vec<String> = self.liked().await?.into_iter().map(|t| t.id).collect();
+                shuffle(&mut liked);
+                liked.truncate(4);
+                liked
+            }
+        };
+        if seeds.is_empty() {
+            return Err(ApiError::Decode("нет лайков, по которым можно подобрать музыку".into()));
+        }
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut seen = played;
+        for seed in seeds {
+            let result: Value = self.call(Method::GET, &format!("/tracks/{seed}/similar"), &[], Body::None).await?;
+            let mut values: Vec<Value> = Vec::new();
+            if after.is_none() && station.starts_with("track:") {
+                // Волна «по треку» начинается с самого трека.
+                if !result["track"].is_null() {
+                    values.push(result["track"].clone());
+                }
+            }
+            if let Some(list) = result["similarTracks"].as_array() {
+                values.extend(list.iter().cloned());
+            }
+            for track in self.track_list(values) {
+                if track.available && seen.insert(track.id.clone()) {
+                    tracks.push(track);
+                }
+            }
+        }
+        let keep = usize::from(after.is_none() && station.starts_with("track:"));
+        if tracks.len() > keep {
+            shuffle(&mut tracks[keep..]);
+        }
+        tracks.truncate(20);
+        Ok(WaveBatch { tracks, batch_id: String::new(), note: None })
+    }
+
+    fn wave_batch(&self, result: &mut Value) -> WaveBatch {
+        let batch_id = result["batchId"].as_str().unwrap_or_default().to_owned();
+        let items: Vec<Value> = decode(result["sequence"].take()).unwrap_or_default();
+        let tracks = self.track_list(
+            items
+                .into_iter()
+                .filter_map(|mut item| match item["track"].take() {
+                    Value::Null => None,
+                    track => Some(track),
+                })
+                .collect(),
+        );
+        WaveBatch { tracks, batch_id, note: None }
     }
 
     /// Ссылка подписана и токена не требует, поэтому сначала идём без него.
@@ -465,60 +617,45 @@ impl MusicApi for YandexApi {
     }
 
     async fn wave_tracks(&self, station: &str, after: Option<&str>) -> Result<WaveBatch> {
-        // Радио работает через сессии: первая порция открывает сессию, дальше — «следующие».
-        let (settings, id, played) = {
-            let wave = self.wave.lock().unwrap();
-            (wave.settings.clone(), wave.id.clone(), wave.played.clone())
-        };
-        let mut result = Value::Null;
-        if let (Some(id), Some(_)) = (id, after) {
-            let body = serde_json::json!({ "queue": played });
-            let next = self
-                .call(Method::POST, &format!("/rotor/session/{id}/tracks"), &[], Body::Json(body))
-                .await?;
-            if next["unknownSession"].as_bool() != Some(true) {
-                result = next;
+        // Новый запуск пробует лучший способ с начала; подгрузка остаётся на том, что работает.
+        let first = {
+            let mut wave = self.wave.lock().unwrap();
+            if after.is_none() {
+                wave.mode = WaveMode::Sessions;
+                wave.id = None;
+                wave.played.clear();
             }
-        }
-        let mut session_id = None;
-        if result.is_null() {
-            let mut seeds = vec![station.to_owned()];
-            for (seed, value, default) in [
-                ("settingMoodEnergy", &settings.mood, "all"),
-                ("settingDiversity", &settings.diversity, "default"),
-                ("settingLanguage", &settings.language, "any"),
-            ] {
-                if value != default {
-                    seeds.push(format!("{seed}:{value}"));
+            wave.mode
+        };
+        let mut last = ApiError::Decode("радио не вернуло треков".into());
+        for mode in [WaveMode::Sessions, WaveMode::Station, WaveMode::Similar] {
+            if (mode as u8) < (first as u8) {
+                continue;
+            }
+            let result = match mode {
+                WaveMode::Sessions => self.wave_sessions(station, after).await,
+                WaveMode::Station => self.wave_station(station, after).await,
+                WaveMode::Similar => self.wave_similar(station, after).await,
+            };
+            match result {
+                Ok(mut batch) if !batch.tracks.is_empty() => {
+                    let mut wave = self.wave.lock().unwrap();
+                    wave.mode = mode;
+                    wave.played.extend(batch.tracks.iter().map(|t| t.id.clone()));
+                    let excess = wave.played.len().saturating_sub(300);
+                    wave.played.drain(..excess);
+                    batch.note = mode.note().map(str::to_owned);
+                    return Ok(batch);
+                }
+                Ok(_) => tracing::warn!("волна: {mode:?} не вернул треков, пробую другой способ"),
+                Err(ApiError::Unauthorized) => return Err(ApiError::Unauthorized),
+                Err(e) => {
+                    tracing::warn!("волна: {mode:?} не сработал ({e}), пробую другой способ");
+                    last = e;
                 }
             }
-            let body = serde_json::json!({ "seeds": seeds, "includeTracksInResponse": true });
-            result = self.call(Method::POST, "/rotor/session/new", &[], Body::Json(body)).await?;
-            session_id = result["radioSessionId"].as_str().map(str::to_owned);
-            if session_id.is_none() {
-                return Err(ApiError::Decode("сервер не открыл сессию радио".into()));
-            }
         }
-        let batch_id = result["batchId"].as_str().unwrap_or_default().to_owned();
-        let items: Vec<Value> = decode(result["sequence"].take()).unwrap_or_default();
-        let tracks = self.track_list(
-            items
-                .into_iter()
-                .filter_map(|mut item| match item["track"].take() {
-                    Value::Null => None,
-                    track => Some(track),
-                })
-                .collect(),
-        );
-        let mut wave = self.wave.lock().unwrap();
-        if let Some(id) = session_id {
-            wave.id = Some(id);
-            wave.played.clear();
-        }
-        wave.played.extend(tracks.iter().map(|t| t.id.clone()));
-        let excess = wave.played.len().saturating_sub(300);
-        wave.played.drain(..excess);
-        Ok(WaveBatch { tracks, batch_id })
+        Err(last)
     }
 
     async fn wave_feedback(&self, _station: &str, batch_id: &str, event: &WaveEvent) -> Result<()> {

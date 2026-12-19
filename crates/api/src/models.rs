@@ -132,6 +132,8 @@ impl Default for WaveSettings {
 pub struct WaveBatch {
     pub tracks: Vec<Track>,
     pub batch_id: String,
+    /// Если радио работает не в обычном режиме, то здесь пояснение для человека.
+    pub note: Option<String>,
 }
 
 /// Что произошло с треком станции: по этому сервис подбирает следующие.

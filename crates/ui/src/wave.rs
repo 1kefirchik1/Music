@@ -39,6 +39,16 @@ pub(crate) struct WaveState {
     last_position: Duration,
     last_duration: Duration,
     retry_at: Option<Instant>,
+    /// Откуда берётся радио: «user:onyourwave» или «track:ID».
+    pub station: String,
+    /// Подпись, если волна запущена по треку.
+    pub label: Option<String>,
+    /// Пояснение, если радио работает в запасном режиме.
+    pub note: Option<String>,
+    /// Поиск трека для волны.
+    pub query: String,
+    pub found: Vec<ym_api::Track>,
+    pub searching: bool,
     /// Очередь отчётов: уходят по одному и в том порядке, в каком случились.
     reports: Option<tokio::sync::mpsc::UnboundedSender<(String, WaveEvent)>>,
 }
@@ -60,7 +70,20 @@ impl WaveState {
 
 impl NotaApp {
     pub(crate) fn wave_start(&mut self) {
+        self.wave_begin(WAVE_STATION.to_owned(), None);
+    }
+
+    pub(crate) fn wave_start_track(&mut self, track: &ym_api::Track) {
+        let label = format!("{} — {}", track.artist_line(), track.title);
+        self.wave_begin(format!("track:{}", track.id), Some(label));
+        self.navigate(crate::app::View::Wave, false);
+    }
+
+    fn wave_begin(&mut self, station: String, label: Option<String>) {
         let w = &mut self.wave;
+        w.station = station;
+        w.label = label;
+        w.note = None;
         w.token += 1;
         w.active = true;
         w.known.clear();
@@ -94,14 +117,15 @@ impl NotaApp {
         self.wave.fetching = true;
         let (api, em, token) = (self.api.clone(), self.emitter(), self.wave.token);
         let settings = self.wave.settings.clone();
+        let station = self.wave.station.clone();
         self.rt.spawn(async move {
             if save_settings {
-                if let Err(e) = api.wave_settings(WAVE_STATION, &settings).await {
+                if let Err(e) = api.wave_settings(&station, &settings).await {
                     // Настройки не принялись — волна всё равно играет, просто с прежними.
                     tracing::warn!("волна: настройки не сохранились: {e}");
                 }
             }
-            let result = api.wave_tracks(WAVE_STATION, after.as_deref()).await.map_err(Failure::from);
+            let result = api.wave_tracks(&station, after.as_deref()).await.map_err(Failure::from);
             em.send(Msg::WaveBatch { token, kind, result });
         });
     }
@@ -125,6 +149,12 @@ impl NotaApp {
                 return;
             }
         };
+        if batch.note != self.wave.note {
+            if let Some(text) = &batch.note {
+                self.toast(text.clone(), false);
+            }
+            self.wave.note = batch.note.clone();
+        }
         let known = &self.wave.known;
         let fresh: Vec<_> = batch.tracks.into_iter().filter(|t| kind != Fetch::More || !known.contains(&t.id)).collect();
         if fresh.is_empty() {
@@ -243,80 +273,92 @@ impl NotaApp {
         let starting = active && self.wave.fetching && self.state.queue.is_empty();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             crate::views::page_margin(ui, |ui| {
-                ui.label(RichText::new("Моя волна").size(30.0).color(theme::text()));
-                ui.label(
-                    RichText::new("Бесконечная музыка под твой вкус: сервис подбирает треки и учитывает, что ты пропускаешь.")
-                        .color(theme::text_weak()),
-                );
-                ui.add_space(16.0);
+                ui.add_space(4.0);
 
-                // Большая карточка с волнами и кнопкой.
-                let width = ui.available_width();
-                let (rect, _) = ui.allocate_exact_size(vec2(width, 250.0), Sense::hover());
-                self.paint_wave_card(ui, rect, playing);
-                let button = Rect::from_center_size(pos2(rect.center().x, rect.center().y - 18.0), vec2(92.0, 92.0));
-                let response = ui.interact(button, ui.scope_id().with("wave-button"), Sense::click());
-                let fill = if response.is_pointer_button_down_on() {
-                    theme::button_down()
-                } else if response.hovered() {
-                    theme::button_hover()
+                if active && (self.state.track.is_some() || starting) {
+                    self.wave_hero(ui, starting);
                 } else {
-                    theme::button()
-                };
-                let painter = ui.painter();
-                painter.circle_filled(button.center(), 46.0, fill);
-                if starting {
-                    let t = ui.input(|i| i.time) as f32;
-                    let points = (0..=16)
-                        .map(|i| {
-                            let a = t * 6.0 + i as f32 * 0.22;
-                            button.center() + vec2(a.cos(), a.sin()) * 20.0
-                        })
-                        .collect();
-                    painter.add(Shape::line(points, Stroke::new(3.0, theme::on_button())));
-                    ui.ctx().request_repaint();
-                } else if playing {
-                    icons::pause(painter, button.center(), 40.0, theme::on_button());
-                } else if active {
-                    icons::play(painter, button.center() + vec2(2.0, 0.0), 38.0, theme::on_button());
-                } else {
-                    icons::wave(painter, button.center(), 48.0, theme::on_button());
+                    self.wave_card(ui, active, playing, starting);
                 }
-                if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !starting {
-                    self.actions.push(if active { Action::Toggle } else { Action::WaveStart });
-                }
-                let caption = if active {
-                    match &self.state.track {
-                        Some(track) => format!("{} — {}", track.artist_line(), track.title),
-                        None => "Подбираем треки…".to_owned(),
-                    }
-                } else {
-                    "Нажми, чтобы включить волну".to_owned()
-                };
-                painter.text(
-                    pos2(rect.center().x, rect.bottom() - 54.0),
-                    Align2::CENTER_CENTER,
-                    if active { "Играет волна" } else { "Включить волну" },
-                    FontId::proportional(20.0),
-                    theme::text(),
-                );
-                let galley = crate::list::fit(painter, &caption, FontId::proportional(14.0), theme::text_weak(), width - 48.0);
-                let pos = pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - 34.0);
-                painter.galley(pos, galley, theme::text_weak());
-
                 ui.add_space(20.0);
                 self.wave_chips(ui, "Настроение", 0, &MOODS);
                 self.wave_chips(ui, "Новизна", 1, &DIVERSITY);
                 self.wave_chips(ui, "Язык", 2, &LANGUAGES);
-                ui.add_space(6.0);
+                ui.add_space(2.0);
                 ui.label(
                     RichText::new("Настройки применяются сразу: следующие треки подберутся заново.")
                         .size(12.5)
                         .color(theme::text_faint()),
                 );
+                self.wave_by_track(ui);
                 ui.add_space(24.0);
             });
         });
+    }
+
+    /// Карточка «включить волну» (пока волна не играет): чёрный фон, мягкие пятна цвета, крупная кнопка.
+    fn wave_card(&mut self, ui: &mut Ui, active: bool, playing: bool, starting: bool) {
+        let width = ui.available_width();
+        let height = 380.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let time = ui.input(|i| i.time) as f32;
+        ui.ctx().request_repaint_after(Duration::from_millis(50));
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, theme::r(26.0), egui::Color32::from_rgb(6, 6, 8));
+        let hue = egui::ecolor::Hsva::from(theme::accent()).h;
+        let drift = |k: f32| vec2((time * 0.3 + k).sin() * 40.0, (time * 0.23 + k * 2.0).cos() * 26.0);
+        let c = rect.center();
+        glow(&painter, c + vec2(width * 0.2, -90.0) + drift(0.0), height * 0.9, hue_color(hue, 190));
+        glow(&painter, c + vec2(-width * 0.05, 120.0) + drift(2.0), height * 0.7, hue_color(hue - 0.07, 150));
+        glow(&painter, c + vec2(-width * 0.28, -60.0) + drift(4.0), height * 0.6, hue_color(hue + 0.62, 150));
+
+        painter.circle_filled(pos2(rect.left() + 34.0, rect.top() + 34.0), 4.0, theme::accent());
+        painter.text(
+            pos2(rect.left() + 48.0, rect.top() + 34.0),
+            Align2::LEFT_CENTER,
+            if active { "Играет волна" } else { "Бесконечная музыка под твой вкус" },
+            FontId::proportional(13.5),
+            egui::Color32::from_white_alpha(215),
+        );
+
+        let white = egui::Color32::WHITE;
+        let galley = painter.layout_no_wrap("МОЯ ВОЛНА".to_owned(), FontId::proportional(84.0), white);
+        let at = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 138.0 - galley.size().y / 2.0);
+        for d in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 0.0)] {
+            painter.galley(at + d, galley.clone(), white);
+        }
+        let caption = if active {
+            match &self.state.track {
+                Some(track) => format!("{} — {}", track.artist_line(), track.title),
+                None => "Подбираем треки…".to_owned(),
+            }
+        } else {
+            "Сервис подбирает треки и учитывает, что ты пропускаешь".to_owned()
+        };
+        let galley = crate::list::fit(&painter, &caption, FontId::proportional(15.0), egui::Color32::from_white_alpha(200), width - 48.0);
+        painter.galley(pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 212.0), galley, white);
+
+        let center = pos2(rect.center().x, rect.top() + 300.0);
+        let button = Rect::from_center_size(center, vec2(84.0, 84.0));
+        let response = ui.interact(button, ui.scope_id().with("wave-button"), Sense::click());
+        let fill = if response.hovered() { theme::accent().gamma_multiply(1.12) } else { theme::accent() };
+        painter.circle_filled(center, 42.0, fill);
+        if starting {
+            let points = (0..=16)
+                .map(|i| {
+                    let a = time * 6.0 + i as f32 * 0.22;
+                    center + vec2(a.cos(), a.sin()) * 18.0
+                })
+                .collect();
+            painter.add(Shape::line(points, Stroke::new(3.0, theme::on_accent())));
+        } else if playing {
+            icons::pause_solid(&painter, center, 34.0, theme::on_accent());
+        } else {
+            icons::play_solid(&painter, center + vec2(2.0, 0.0), 34.0, theme::on_accent());
+        }
+        if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !starting {
+            self.actions.push(if active { Action::Toggle } else { Action::WaveStart });
+        }
     }
 
     fn wave_chips(&mut self, ui: &mut Ui, title: &str, index: usize, options: &[(&'static str, &'static str)]) {
@@ -336,36 +378,222 @@ impl NotaApp {
         });
         ui.add_space(8.0);
     }
+}
 
-    /// Фон карточки: плавные линии-волны, которые движутся, пока играет музыка.
-    fn paint_wave_card(&self, ui: &Ui, rect: Rect, moving: bool) {
-        let painter = ui.painter_at(rect);
-        let radius = theme::r(22.0);
-        painter.rect_filled(rect, radius, theme::card());
-        let time = if moving { ui.input(|i| i.time) as f32 } else { 0.0 };
-        if moving {
+// ---- вид «как у больших плееров»: чёрный фон, мягкие пятна цвета, крупное имя исполнителя ----
+
+fn glow(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: egui::Color32) {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, color);
+    let edge = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    const N: u32 = 56;
+    for i in 0..=N {
+        let a = i as f32 / N as f32 * std::f32::consts::TAU;
+        mesh.colored_vertex(center + vec2(a.cos(), a.sin()) * radius, edge);
+    }
+    for i in 0..N {
+        mesh.add_triangle(0, 1 + i, 2 + i);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+fn hue_color(h: f32, alpha: u8) -> egui::Color32 {
+    let c: egui::Color32 = egui::ecolor::Hsva::new(h.rem_euclid(1.0), 0.85, 1.0, 1.0).into();
+    egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+}
+
+impl NotaApp {
+    fn wave_hero(&mut self, ui: &mut Ui, starting: bool) {
+        let track = self.state.track.clone();
+        let playing = self.state.status == Status::Playing;
+        let width = ui.available_width();
+        let height = 480.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        let time = if playing { ui.input(|i| i.time) as f32 } else { 0.0 };
+        if playing || starting {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
-        let accent = theme::accent();
-        for layer in 0..5 {
-            let k = layer as f32;
-            let alpha = (150.0 - k * 26.0) as u8;
-            let color = egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha);
-            let base = rect.top() + rect.height() * (0.17 + 0.075 * k);
-            let points: Vec<_> = (0..=64)
-                .map(|i| {
-                    let x = rect.left() + rect.width() * i as f32 / 64.0;
-                    let u = i as f32 / 64.0 * std::f32::consts::TAU;
-                    let y = base
-                        + (u * (1.0 + k * 0.25) + time * (0.8 + k * 0.25) + k).sin() * (10.0 + k * 3.0)
-                        + (u * 2.3 - time * 0.6).sin() * 5.0;
-                    pos2(x, y)
-                })
-                .collect();
-            painter.add(Shape::line(points, Stroke::new(2.0 + (4.0 - k) * 0.5, color)));
+        let seed = track.as_ref().map_or(0, |t| t.id.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))));
+        let hue = (seed % 360) as f32 / 360.0;
+        let painter = ui.painter_at(rect);
+        let radius = theme::r(26.0);
+        painter.rect_filled(rect, radius, egui::Color32::from_rgb(6, 6, 8));
+        // Пятна цвета медленно плывут, пока музыка играет.
+        let drift = |k: f32| vec2((time * 0.3 + k).sin() * 40.0, (time * 0.23 + k * 2.0).cos() * 26.0);
+        let c = rect.center();
+        glow(&painter, c + vec2(0.0, -70.0) + drift(0.0), height * 0.62, hue_color(hue, 235));
+        glow(&painter, c + vec2(-width * 0.12, -20.0) + drift(2.0), height * 0.46, hue_color(hue + 0.52, 200));
+        glow(&painter, c + vec2(width * 0.14, -90.0) + drift(4.0), height * 0.42, hue_color(hue + 0.14, 215));
+
+        // Подписи сверху.
+        let mut top = rect.top() + 16.0;
+        if let Some(label) = &self.wave.label {
+            painter.text(pos2(rect.left() + 20.0, top + 8.0), Align2::LEFT_CENTER, format!("Волна по треку: {label}"), FontId::proportional(13.5), egui::Color32::from_white_alpha(210));
+            top += 22.0;
         }
-        // Затемнение низа под подписи.
-        let shade = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 100.0), rect.right_bottom());
-        painter.rect_filled(shade, egui::CornerRadius { nw: 0, ne: 0, sw: radius as u8, se: radius as u8 }, theme::card());
+        if let Some(note) = &self.wave.note {
+            painter.text(pos2(rect.left() + 20.0, top + 8.0), Align2::LEFT_CENTER, note, FontId::proportional(13.0), theme::accent());
+        }
+        if self.wave.label.is_some() {
+            let back = Rect::from_center_size(pos2(rect.right() - 110.0, rect.top() + 24.0), vec2(190.0, 30.0));
+            let hit = ui.interact(back, ui.scope_id().with("wave-back"), Sense::click());
+            let fill = if hit.hovered() { egui::Color32::from_white_alpha(46) } else { egui::Color32::from_white_alpha(26) };
+            painter.rect_filled(back, 15.0, fill);
+            painter.text(back.center(), Align2::CENTER_CENTER, "Обычная волна", FontId::proportional(13.5), theme::accent());
+            if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.actions.push(Action::WaveStart);
+            }
+        }
+
+        // Крупное имя исполнителя.
+        let name = match &track {
+            Some(t) => t.artists.first().map_or_else(|| t.title.clone(), |a| a.name.clone()),
+            None => "Подбираем…".to_owned(),
+        }
+        .to_uppercase();
+        let mut size = 92.0;
+        let white = egui::Color32::WHITE;
+        let galley = loop {
+            let galley = painter.layout_no_wrap(name.clone(), FontId::proportional(size), white);
+            if galley.size().x <= width - 56.0 || size <= 26.0 {
+                break galley;
+            }
+            size -= 4.0;
+        };
+        let at = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 150.0 - galley.size().y / 2.0);
+        // Двойной проход делает начертание плотнее.
+        for d in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 0.0)] {
+            painter.galley(at + d, galley.clone(), white);
+        }
+
+        // Обложка трека, который поставил автор.
+        let cover = Rect::from_center_size(pos2(rect.center().x, rect.top() + 272.0), vec2(96.0, 96.0));
+        if let Some(track) = &track {
+            let texture = track.cover.as_deref().and_then(|url| self.covers.get(url, 200));
+            widgets::cover(ui, cover, texture, theme::r(10.0));
+        }
+
+        // Название трека и сердце.
+        let pill_w = (width - 140.0).clamp(220.0, 440.0);
+        let pill = Rect::from_center_size(pos2(rect.center().x - 24.0, rect.top() + 352.0), vec2(pill_w, 48.0));
+        painter.rect_filled(pill, 24.0, egui::Color32::from_black_alpha(120));
+        let title = track.as_ref().map_or("Подбираем треки…".to_owned(), |t| t.title.clone());
+        let galley = crate::list::fit(&painter, &title, FontId::proportional(16.0), egui::Color32::from_white_alpha(235), pill_w - 36.0);
+        painter.galley(pos2(pill.center().x - galley.size().x / 2.0, pill.center().y - galley.size().y / 2.0), galley, white);
+        if let Some(track) = &track {
+            let liked = self.liked_ids.contains(&track.id);
+            let heart = Rect::from_center_size(pos2(pill.right() + 30.0, pill.center().y), vec2(48.0, 48.0));
+            let hit = ui.interact(heart, ui.scope_id().with("wave-heart"), Sense::click());
+            painter.circle_filled(heart.center(), 24.0, egui::Color32::from_black_alpha(if hit.hovered() { 160 } else { 120 }));
+            let color = if liked { theme::heart() } else { egui::Color32::from_white_alpha(220) };
+            icons::heart(&painter, heart.center(), 22.0, color, liked);
+            if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.actions.push(Action::Like { track: (**track).clone(), liked: !liked });
+            }
+        }
+
+        // Кнопки управления.
+        let y = rect.top() + 425.0;
+        let button = |ui: &mut Ui, center: egui::Pos2, size: f32, name: &'static str| {
+            let area = Rect::from_center_size(center, vec2(size, size));
+            let hit = ui.interact(area, ui.scope_id().with(name), Sense::click());
+            (hit.hovered(), hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked())
+        };
+        let dim = egui::Color32::from_white_alpha(200);
+        let (_, prev) = button(ui, pos2(rect.center().x - 96.0, y), 48.0, "wave-prev");
+        icons::prev(&painter, pos2(rect.center().x - 96.0, y), 26.0, dim);
+        let (hover, toggle) = button(ui, pos2(rect.center().x, y), 68.0, "wave-play");
+        let fill = if hover { theme::accent().gamma_multiply(1.12) } else { theme::accent() };
+        painter.circle_filled(pos2(rect.center().x, y), 34.0, fill);
+        if starting || self.state.status == Status::Loading {
+            let t = ui.input(|i| i.time) as f32;
+            let points = (0..=16).map(|i| {
+                let a = t * 6.0 + i as f32 * 0.22;
+                pos2(rect.center().x, y) + vec2(a.cos(), a.sin()) * 16.0
+            });
+            painter.add(Shape::line(points.collect(), Stroke::new(3.0, theme::on_accent())));
+            ui.ctx().request_repaint();
+        } else if playing {
+            icons::pause_solid(&painter, pos2(rect.center().x, y), 30.0, theme::on_accent());
+        } else {
+            icons::play_solid(&painter, pos2(rect.center().x + 2.0, y), 30.0, theme::on_accent());
+        }
+        let (_, next) = button(ui, pos2(rect.center().x + 96.0, y), 48.0, "wave-next");
+        icons::next(&painter, pos2(rect.center().x + 96.0, y), 26.0, dim);
+        if prev {
+            self.actions.push(Action::Send(Command::Previous));
+        }
+        if toggle && !starting {
+            self.actions.push(Action::Toggle);
+        }
+        if next {
+            self.actions.push(Action::Send(Command::Next));
+        }
+    }
+
+    /// Поле «найти трек и включить волну по нему».
+    fn wave_by_track(&mut self, ui: &mut Ui) {
+        ui.add_space(20.0);
+        ui.label(RichText::new("Волна по треку").size(18.0).color(theme::text()));
+        ui.label(
+            RichText::new("Найди песню, и волна подберёт музыку, похожую на неё. Так же можно из меню трека в любом списке.")
+                .size(13.5)
+                .color(theme::text_weak()),
+        );
+        ui.add_space(6.0);
+        let enter = ui
+            .horizontal(|ui| {
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.wave.query).desired_width(320.0).hint_text("Название трека или исполнитель"),
+                );
+                let go = widgets::pill(ui, "Найти", false).clicked();
+                (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || go
+            })
+            .inner;
+        if enter && !self.wave.query.trim().is_empty() && !self.wave.searching {
+            self.wave_search();
+        }
+        if self.wave.searching {
+            ui.label(RichText::new("Ищу…").color(theme::text_weak()));
+        }
+        let mut start = None;
+        for track in self.wave.found.iter().take(6) {
+            ui.horizontal(|ui| {
+                if widgets::pill(ui, "Включить", true).clicked() {
+                    start = Some(track.clone());
+                }
+                ui.label(RichText::new(format!("{} — {}", track.artist_line(), track.title)).color(theme::text()));
+            });
+        }
+        if let Some(track) = start {
+            self.wave.found.clear();
+            self.wave_start_track(&track);
+        }
+    }
+
+    pub(crate) fn wave_search(&mut self) {
+        self.wave.searching = true;
+        let (api, em, query) = (self.api.clone(), self.emitter(), self.wave.query.trim().to_owned());
+        self.rt.spawn(async move {
+            let result = api.search(&query).await.map(|r| r.tracks).map_err(Failure::from);
+            em.send(Msg::WaveFound(result));
+        });
+    }
+
+    pub(crate) fn on_wave_found(&mut self, result: Result<Vec<ym_api::Track>, Failure>) {
+        self.wave.searching = false;
+        match result {
+            Ok(tracks) => {
+                self.wave.found = tracks.into_iter().filter(|t| t.available).take(6).collect();
+                if self.wave.found.is_empty() {
+                    self.toast("Ничего не нашлось", false);
+                }
+            }
+            Err(failure) => {
+                if let Some(text) = self.fail(failure) {
+                    self.toast(format!("Поиск: {text}"), true);
+                }
+            }
+        }
     }
 }

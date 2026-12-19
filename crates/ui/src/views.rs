@@ -289,8 +289,6 @@ impl NotaApp {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             logo(ui, 34.0);
-            ui.add_space(4.0);
-            ui.label(RichText::new(APP_NAME).size(24.0).color(theme::text()));
         });
         ui.add_space(18.0);
         ui.spacing_mut().item_spacing.y = 3.0;
@@ -319,6 +317,9 @@ impl NotaApp {
         }
         if nav_item(ui, matches!(self.view, View::Transfer), "Перенос", icons::refresh).clicked() {
             self.actions.push(Action::Navigate(View::Transfer));
+        }
+        if nav_item(ui, matches!(self.view, View::Sound), "Звук", |p, c, s, col| icons::volume(p, c, s, col, 1.0)).clicked() {
+            self.actions.push(Action::Navigate(View::Sound));
         }
 
         // Нижняя часть: строка аккаунта, по нажатию открывается меню.
@@ -426,6 +427,7 @@ impl NotaApp {
             View::Profile => self.view_profile(ui),
             View::Now => self.view_now(ui),
             View::Transfer => self.view_transfer(ui),
+            View::Sound => self.view_sound(ui),
             View::Playlist(info) => {
                 let subtitle = tracks_word_opt(info.track_count as usize);
                 self.view_tracks(ui, &info.title, subtitle, None, ListKey::Playlist(info.owner, info.kind));
