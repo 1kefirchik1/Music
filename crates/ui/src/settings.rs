@@ -17,6 +17,8 @@ pub struct Settings {
     pub window: Option<[f32; 2]>,
     /// Идентификатор стиля: `nota`, `sunset`, `neon`, `paper`, `ocean`, `hybrid`, `sun`.
     pub style: String,
+    /// Смайлик рядом с ником (пусто — без него).
+    pub badge: String,
     /// Настройки «Моей волны»: настроение, новизна, язык.
     pub wave: [String; 3],
     /// Имена файлов аватарки и баннера в папке `profile`.
@@ -69,6 +71,7 @@ impl Default for Settings {
             close_to_tray: true,
             window: None,
             style: "sun".into(),
+            badge: String::new(),
             wave: ["all".into(), "default".into(), "any".into()],
             avatar: None,
             banner: None,
@@ -129,6 +132,7 @@ impl Settings {
             }
         }
         self.sound = SoundSettings::from(EffectSettings::from(&self.sound));
+        self.badge = self.badge.trim().chars().take(4).collect();
         self.window = self
             .window
             .filter(|[w, h]| w.is_finite() && h.is_finite() && *w >= 400.0 && *h >= 300.0 && *w <= 10_000.0 && *h <= 10_000.0);

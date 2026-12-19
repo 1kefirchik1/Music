@@ -230,7 +230,8 @@ impl NotaApp {
                 let text_x = avatar.right() + 18.0;
                 let name = account.as_ref().map_or("Гость", |a| a.login.as_str());
                 let painter = ui.painter();
-                painter.text(pos2(text_x, banner.bottom() + 14.0), Align2::LEFT_TOP, name, FontId::proportional(26.0), theme::text());
+                let shown = if self.settings.badge.is_empty() { name.to_owned() } else { format!("{name} {}", self.settings.badge) };
+                painter.text(pos2(text_x, banner.bottom() + 14.0), Align2::LEFT_TOP, shown, FontId::proportional(26.0), theme::text());
                 let (plus, color) = match &account {
                     Some(a) if a.has_plus => ("Подписка Плюс", theme::accent()),
                     Some(_) => ("Без подписки: отрывки", theme::warn()),
@@ -256,6 +257,8 @@ impl NotaApp {
                 );
 
                 ui.add_space(26.0);
+                self.badge_section(ui);
+                ui.add_space(24.0);
                 self.style_section(ui);
                 ui.add_space(24.0);
                 self.background_section(ui);
@@ -432,6 +435,57 @@ impl NotaApp {
         if changed {
             self.settings_dirty();
             self.ctx.request_repaint();
+        }
+    }
+
+    /// Смайлик рядом с ником: показывается в меню слева и на этой странице.
+    fn badge_section(&mut self, ui: &mut Ui) {
+        use crate::badges::{ANIME, OSHI, SYMBOLS};
+        ui.label(RichText::new("Смайлик рядом с ником").size(20.0).color(theme::text()));
+        ui.add_space(8.0);
+        let none = self.settings.badge.is_empty();
+        if widgets::chip(ui, "Без смайлика", none).clicked() && !none {
+            self.settings.badge.clear();
+            self.settings_dirty();
+        }
+        ui.add_space(8.0);
+        let mut pick: Option<&str> = None;
+        let mut grid = |ui: &mut Ui, items: &[(&'static str, &'static str)], current: &str| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for (badge, name) in items {
+                    let selected = current == *badge;
+                    let (rect, response) = ui.allocate_exact_size(vec2(40.0, 34.0), Sense::click());
+                    let fill = if selected {
+                        theme::button()
+                    } else if response.hovered() {
+                        theme::hover()
+                    } else {
+                        theme::card()
+                    };
+                    ui.painter().rect_filled(rect, theme::r(17.0), fill);
+                    let color = if selected { theme::on_button() } else { theme::text() };
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, *badge, FontId::proportional(18.0), color);
+                    if response.on_hover_text(*name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !selected {
+                        pick = Some(badge);
+                    }
+                }
+            });
+        };
+        let current = self.settings.badge.clone();
+        ui.label(RichText::new("Звёздное дитя (3 сезона)").size(14.0).color(theme::text_weak()));
+        ui.add_space(4.0);
+        grid(ui, &OSHI, &current);
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(RichText::new(format!("Другие аниме ({})", ANIME.len())).size(15.0).color(theme::text()))
+            .id_salt("badges-anime")
+            .show(ui, |ui| grid(ui, &ANIME, &current));
+        egui::CollapsingHeader::new(RichText::new(format!("Знаки и символы ({})", SYMBOLS.len())).size(15.0).color(theme::text()))
+            .id_salt("badges-symbols")
+            .show(ui, |ui| grid(ui, &SYMBOLS, &current));
+        if let Some(badge) = pick {
+            self.settings.badge = badge.to_owned();
+            self.settings_dirty();
         }
     }
 

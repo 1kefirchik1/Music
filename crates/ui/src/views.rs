@@ -62,6 +62,9 @@ fn nav_item(
         let hovered = response.hovered();
         if selected {
             ui.painter().rect_filled(rect, theme::r(10.0), theme::selected());
+            // Фирменная чёрточка цвета стиля у выбранного пункта.
+            let bar = Rect::from_center_size(pos2(rect.left() + 3.0, rect.center().y), vec2(5.0, 22.0));
+            ui.painter().rect_filled(bar, 2.5, theme::accent());
         } else if hovered {
             ui.painter().rect_filled(rect, theme::r(10.0), theme::overlay(10));
         }
@@ -113,8 +116,14 @@ fn menu_row(
 
 fn logo(ui: &mut Ui, side: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-    ui.painter().rect_filled(rect, side * 0.28, theme::accent());
-    icons::note(ui.painter(), rect.center(), side * 0.56, theme::on_accent());
+    let id = ui.scope_id().with("nota-logo-texture");
+    let texture = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+        let image = egui::ColorImage::from_rgba_unmultiplied([128, 128], &crate::logo_rgba(128));
+        let handle = ui.ctx().load_texture("nota-logo", image, egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|d| d.insert_temp(id, handle.clone()));
+        handle
+    });
+    ui.painter().image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
 }
 
 impl NotaApp {
@@ -289,6 +298,22 @@ impl NotaApp {
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             logo(ui, 34.0);
+            ui.add_space(8.0);
+            // Живой индикатор: столбики подпрыгивают, пока играет музыка.
+            let (area, _) = ui.allocate_exact_size(vec2(26.0, 34.0), Sense::hover());
+            let playing = self.state.status == Status::Playing;
+            let time = ui.input(|i| i.time) as f32;
+            for i in 0..4 {
+                let k = i as f32;
+                let level = if playing { 0.35 + 0.65 * ((time * (3.0 + k * 1.3) + k * 1.9).sin() * 0.5 + 0.5) } else { 0.28 };
+                let h = 22.0 * level;
+                let x = area.left() + 3.0 + k * 6.0;
+                let bar = Rect::from_min_max(pos2(x, area.bottom() - 6.0 - h), pos2(x + 3.5, area.bottom() - 6.0));
+                ui.painter().rect_filled(bar, 1.75, theme::accent());
+            }
+            if playing {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
+            }
         });
         ui.add_space(18.0);
         ui.spacing_mut().item_spacing.y = 3.0;
@@ -327,6 +352,22 @@ impl NotaApp {
             ui.add_space(4.0);
             let Some(account) = self.account.clone() else { return };
             let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+            if let Some(info) = self.update.clone() {
+                // Значок «вышло обновление»: ведёт на страницу релиза на GitHub.
+                let (pill, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                let fill = if hit.hovered() { theme::accent().gamma_multiply(1.12) } else { theme::accent() };
+                ui.painter().rect_filled(pill, theme::r(12.0), fill);
+                let pulse = (ui.input(|i| i.time) as f32 * 2.5).sin() * 0.5 + 0.5;
+                ui.painter().circle_filled(pos2(pill.left() + 18.0, pill.center().y), 5.0 + pulse, theme::on_accent());
+                let text = format!("Вышла версия {}", info.version);
+                let galley = crate::list::fit(ui.painter(), &text, FontId::proportional(14.0), theme::on_accent(), pill.width() - 44.0);
+                ui.painter().galley(pos2(pill.left() + 34.0, pill.center().y - galley.size().y / 2.0), galley, theme::on_accent());
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
+                if hit.on_hover_text("Открыть страницу обновления на GitHub").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(&info.url));
+                }
+                ui.add_space(6.0);
+            }
             let open = self.account_menu;
             let on_profile = matches!(self.view, View::Profile);
             if open || on_profile {
@@ -349,7 +390,8 @@ impl NotaApp {
                 }
             }
             let text_w = rect.width() - 52.0 - 34.0;
-            let name = crate::list::fit(ui.painter(), &account.login, FontId::proportional(14.5), theme::text(), text_w);
+            let shown = if self.settings.badge.is_empty() { account.login.clone() } else { format!("{} {}", account.login, self.settings.badge) };
+            let name = crate::list::fit(ui.painter(), &shown, FontId::proportional(14.5), theme::text(), text_w);
             let (plus, color) = if account.has_plus {
                 ("Подписка Плюс", theme::accent())
             } else {
@@ -396,6 +438,10 @@ impl NotaApp {
                             if menu_row(ui, "Закрытие окна — в трей", icons::settings, theme::text(), Some(on)).clicked() {
                                 self.actions.push(Action::SetCloseToTray(!on));
                             }
+                        }
+                        if menu_row(ui, "Обновления", icons::refresh, theme::text(), None).clicked() {
+                            self.check_update(true);
+                            self.account_menu = false;
                         }
                         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
                         ui.painter().hline(line.x_range(), line.center().y, Stroke::new(1.0, theme::overlay(24)));

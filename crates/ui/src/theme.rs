@@ -100,7 +100,7 @@ static PALETTES: [Palette; 7] = [
         light: false, floating: false, round: 1.0, canvas: c(0x121217),
         bg: c(0x121217), sidebar: c(0x0C0C10), bar: c(0x17171D), card: c(0x1E1E27), hover: c(0x23232D),
         selected: c(0x2B2847), accent: c(0x8B7BFF), accent_hover: c(0xA092FF), accent_dark: c(0x6A59E6),
-        on_accent: c(0xFFFFFF), text: c(0xEEEEF4), text_weak: c(0x9D9DAE), text_faint: c(0x666678),
+        on_accent: c(0xFFFFFF), text: c(0xEEEEF4), text_weak: c(0xB4B4C2), text_faint: c(0x8F8F9D),
         heart: c(0xFF5C8A), danger: c(0xFF6E6E), warn: c(0xFFB44D),
     },
     // Закат
@@ -108,7 +108,7 @@ static PALETTES: [Palette; 7] = [
         light: false, floating: false, round: 1.15, canvas: c(0x1A1114),
         bg: c(0x1A1114), sidebar: c(0x130B0E), bar: c(0x20141A), card: c(0x2A1B22), hover: c(0x33222B),
         selected: c(0x4A2A30), accent: c(0xFF7A45), accent_hover: c(0xFF9468), accent_dark: c(0xE65F2C),
-        on_accent: c(0xFFFFFF), text: c(0xFBEFE9), text_weak: c(0xB89A94), text_faint: c(0x7A605C),
+        on_accent: c(0xFFFFFF), text: c(0xFBEFE9), text_weak: c(0xCBB2AC), text_faint: c(0xA18B86),
         heart: c(0xFF4F7B), danger: c(0xFF6E6E), warn: c(0xFFC261),
     },
     // Неон
@@ -116,7 +116,7 @@ static PALETTES: [Palette; 7] = [
         light: false, floating: false, round: 0.35, canvas: c(0x07070B),
         bg: c(0x07070B), sidebar: c(0x000000), bar: c(0x0B0B12), card: c(0x12121C), hover: c(0x191928),
         selected: c(0x0F2F39), accent: c(0x00E5FF), accent_hover: c(0x5CF0FF), accent_dark: c(0x00B8CC),
-        on_accent: c(0x00131A), text: c(0xF2FBFF), text_weak: c(0x8FA3B3), text_faint: c(0x556270),
+        on_accent: c(0x00131A), text: c(0xF2FBFF), text_weak: c(0xABBCC8), text_faint: c(0x84909B),
         heart: c(0xFF2E93), danger: c(0xFF5470), warn: c(0xFFD166),
     },
     // Бумага
@@ -124,7 +124,7 @@ static PALETTES: [Palette; 7] = [
         light: true, floating: false, round: 1.0, canvas: c(0xF6F3EC),
         bg: c(0xF6F3EC), sidebar: c(0xEDE8DD), bar: c(0xFBF9F4), card: c(0xFFFFFF), hover: c(0xEFEAE0),
         selected: c(0xE0E4F6), accent: c(0x3347C8), accent_hover: c(0x4A5DDB), accent_dark: c(0x27389E),
-        on_accent: c(0xFFFFFF), text: c(0x1B1B22), text_weak: c(0x5E5E6B), text_faint: c(0x9A9AA6),
+        on_accent: c(0xFFFFFF), text: c(0x1B1B22), text_weak: c(0x4B4B57), text_faint: c(0x74747E),
         heart: c(0xD6336C), danger: c(0xC92A2A), warn: c(0xC77700),
     },
     // Океан
@@ -132,7 +132,7 @@ static PALETTES: [Palette; 7] = [
         light: false, floating: false, round: 1.25, canvas: c(0x0B1A26),
         bg: c(0x0B1A26), sidebar: c(0x07131C), bar: c(0x102333), card: c(0x14293A), hover: c(0x1A3347),
         selected: c(0x1D4256), accent: c(0x2DD4BF), accent_hover: c(0x5EEAD4), accent_dark: c(0x14B8A6),
-        on_accent: c(0x04211F), text: c(0xE6F4F7), text_weak: c(0x8FB0BC), text_faint: c(0x55737F),
+        on_accent: c(0x04211F), text: c(0xE6F4F7), text_weak: c(0xA7C3CD), text_faint: c(0x809AA3),
         heart: c(0xFF7A90), danger: c(0xFF7A7A), warn: c(0xFFC261),
     },
     // Гибрид
@@ -140,7 +140,7 @@ static PALETTES: [Palette; 7] = [
         light: false, floating: true, round: 1.3, canvas: c(0x050505),
         bg: c(0x141414), sidebar: c(0x101010), bar: c(0x141414), card: c(0x232323), hover: c(0x2C2C2C),
         selected: c(0x262B12), accent: c(0xC6F432), accent_hover: c(0xD6FF4D), accent_dark: c(0xA5D11C),
-        on_accent: c(0x10140A), text: c(0xFFFFFF), text_weak: c(0xA7A7A7), text_faint: c(0x6A6A6A),
+        on_accent: c(0x10140A), text: c(0xFFFFFF), text_weak: c(0xC0C0C0), text_faint: c(0x979797),
         heart: c(0xFF4D6D), danger: c(0xFF6E6E), warn: c(0xFFB44D),
     },
     // Солнце
@@ -148,7 +148,7 @@ static PALETTES: [Palette; 7] = [
         light: false, floating: false, round: 1.2, canvas: c(0x000000),
         bg: c(0x000000), sidebar: c(0x000000), bar: c(0x0C0C0C), card: c(0x1A1A1A), hover: c(0x242424),
         selected: c(0x2B2B2B), accent: c(0xFFE500), accent_hover: c(0xFFEE55), accent_dark: c(0xE6CE00),
-        on_accent: c(0x141100), text: c(0xF5F5F5), text_weak: c(0xA3A3A3), text_faint: c(0x6C6C6C),
+        on_accent: c(0x141100), text: c(0xF5F5F5), text_weak: c(0xBABABA), text_faint: c(0x959595),
         heart: c(0xFF5470), danger: c(0xFF6E6E), warn: c(0xFFB44D),
     },
 ];

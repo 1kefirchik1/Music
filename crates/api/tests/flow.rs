@@ -265,8 +265,9 @@ async fn wave_falls_back_to_other_radio_modes() {
     assert_eq!(ids.len(), 3, "{ids:?}");
     assert!(batch.note.unwrap().contains("похожих"));
     // Подгрузка уже не возвращает то, что играло.
-    let more = api.wave_tracks("track:5", Some("52")).await.unwrap_err();
-    assert!(more.to_string().contains("не вернуло"), "{more}");
+    // Когда «похожие» кончились, играет подборка из лайков.
+    let more = api.wave_tracks("track:5", Some("52")).await.unwrap();
+    assert!(more.note.unwrap().contains("подборка"));
 
     // Обычная волна всё ещё идёт через сессию и без пометки.
     let batch = api.wave_tracks("user:onyourwave", None).await.unwrap();

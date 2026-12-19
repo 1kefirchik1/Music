@@ -53,6 +53,7 @@ enum WaveMode {
     Sessions = 0,
     Station = 1,
     Similar = 2,
+    Mix = 3,
 }
 
 impl WaveMode {
@@ -61,6 +62,7 @@ impl WaveMode {
             WaveMode::Sessions => None,
             WaveMode::Station => Some("Основное радио не отвечает, играет запасной канал"),
             WaveMode::Similar => Some("Радио недоступно: играет подборка похожих треков"),
+            WaveMode::Mix => Some("Радио недоступно: играет подборка из твоей музыки и исполнителя"),
         }
     }
 }
@@ -312,6 +314,42 @@ impl YandexApi {
         }
         tracks.truncate(20);
         Ok(WaveBatch { tracks, batch_id: String::new(), note: None })
+    }
+
+    /// Последний запас: без радио и без «похожих». Исполнитель выбранного трека или твои лайки.
+    async fn wave_mix(&self, station: &str, after: Option<&str>) -> Result<WaveBatch> {
+        self.wave.lock().unwrap().id = None;
+        let played: HashSet<String> = self.wave.lock().unwrap().played.iter().cloned().collect();
+        let mut tracks: Vec<Track> = Vec::new();
+        let mut first: Option<Track> = None;
+        if let Some(id) = station.strip_prefix("track:") {
+            let seed = self.tracks(&[TrackRef { id: id.to_owned(), album_id: None }]).await?;
+            if let Some(seed) = seed.into_iter().next() {
+                for artist in seed.artists.iter().take(2) {
+                    tracks.extend(self.artist_tracks(&artist.id).await.unwrap_or_default());
+                }
+                if after.is_none() {
+                    first = Some(seed);
+                }
+            }
+        }
+        if tracks.len() < 10 {
+            let mut liked = self.liked().await.unwrap_or_default();
+            shuffle(&mut liked);
+            liked.truncate(30);
+            if !liked.is_empty() {
+                tracks.extend(self.tracks(&liked).await?);
+            }
+        }
+        let mut seen = played;
+        let mut fresh: Vec<Track> = tracks.into_iter().filter(|t| t.available && seen.insert(t.id.clone())).collect();
+        shuffle(&mut fresh);
+        fresh.truncate(20);
+        if let Some(first) = first {
+            fresh.retain(|t| t.id != first.id);
+            fresh.insert(0, first);
+        }
+        Ok(WaveBatch { tracks: fresh, batch_id: String::new(), note: None })
     }
 
     fn wave_batch(&self, result: &mut Value) -> WaveBatch {
@@ -627,8 +665,9 @@ impl MusicApi for YandexApi {
             }
             wave.mode
         };
-        let mut last = ApiError::Decode("радио не вернуло треков".into());
-        for mode in [WaveMode::Sessions, WaveMode::Station, WaveMode::Similar] {
+        let mut reasons: Vec<String> = Vec::new();
+        let mut unauthorized = false;
+        for mode in [WaveMode::Sessions, WaveMode::Station, WaveMode::Similar, WaveMode::Mix] {
             if (mode as u8) < (first as u8) {
                 continue;
             }
@@ -636,6 +675,13 @@ impl MusicApi for YandexApi {
                 WaveMode::Sessions => self.wave_sessions(station, after).await,
                 WaveMode::Station => self.wave_station(station, after).await,
                 WaveMode::Similar => self.wave_similar(station, after).await,
+                WaveMode::Mix => self.wave_mix(station, after).await,
+            };
+            let name = match mode {
+                WaveMode::Sessions => "сессии",
+                WaveMode::Station => "станция",
+                WaveMode::Similar => "похожие",
+                WaveMode::Mix => "подборка",
             };
             match result {
                 Ok(mut batch) if !batch.tracks.is_empty() => {
@@ -647,15 +693,24 @@ impl MusicApi for YandexApi {
                     batch.note = mode.note().map(str::to_owned);
                     return Ok(batch);
                 }
-                Ok(_) => tracing::warn!("волна: {mode:?} не вернул треков, пробую другой способ"),
-                Err(ApiError::Unauthorized) => return Err(ApiError::Unauthorized),
+                Ok(_) => {
+                    tracing::warn!("волна: {name} не вернул треков, пробую другой способ");
+                    reasons.push(format!("{name}: пусто"));
+                }
+                Err(ApiError::Unauthorized) => {
+                    unauthorized = true;
+                    break;
+                }
                 Err(e) => {
-                    tracing::warn!("волна: {mode:?} не сработал ({e}), пробую другой способ");
-                    last = e;
+                    tracing::warn!("волна: {name} не сработал ({e}), пробую другой способ");
+                    reasons.push(format!("{name}: {e}"));
                 }
             }
         }
-        Err(last)
+        if unauthorized {
+            return Err(ApiError::Unauthorized);
+        }
+        Err(ApiError::Decode(format!("волна не заработала ({})", reasons.join("; "))))
     }
 
     async fn wave_feedback(&self, _station: &str, batch_id: &str, event: &WaveEvent) -> Result<()> {

@@ -130,6 +130,7 @@ pub(crate) enum Msg {
     Search(u64, Result<SearchResults, Failure>),
     LikeFailed { id: String, liked: bool, text: String },
     WaveBatch { token: u64, kind: Fetch, result: Result<WaveBatch, Failure> },
+    Update { manual: bool, result: Result<Option<crate::update::UpdateInfo>, String> },
     WaveFound(Result<Vec<Track>, Failure>),
     Picked(Kind, Option<std::path::PathBuf>),
     TransferPicked(Option<std::path::PathBuf>),
@@ -195,6 +196,8 @@ pub struct NotaApp {
     pub(crate) settings: Settings,
     settings_changed: Option<Instant>,
     pub(crate) wave: WaveState,
+    pub(crate) http: reqwest::Client,
+    pub(crate) update: Option<crate::update::UpdateInfo>,
     pub(crate) transfer: crate::transfer::TransferState,
     pub(crate) profile: ProfileState,
     icon_handles: Vec<eframe::egui::TextureHandle>,
@@ -233,13 +236,16 @@ pub struct NotaApp {
 impl NotaApp {
     pub fn new(cc: &eframe::CreationContext<'_>, services: Services) -> Self {
         let ctx = cc.egui_ctx.clone();
+        crate::fonts::install(&ctx);
         theme::set_style(&ctx, Style::from_id(&services.settings.style));
         let Services { runtime, http, session, api, player, hooks, settings } = services;
         let (tx, rx) = mpsc::channel();
         let state = player.state();
         player.effects().set((&settings.sound).into());
         let mut app = Self {
-            covers: Covers::new(ctx.clone(), http, runtime.clone()),
+            covers: Covers::new(ctx.clone(), http.clone(), runtime.clone()),
+            http,
+            update: None,
             ctx,
             rt: runtime,
             session,
@@ -290,6 +296,7 @@ impl NotaApp {
         app.reload_icons();
         app.load_saved_profile();
         app.start_session();
+        app.check_update(false);
         app
     }
 
@@ -638,6 +645,7 @@ impl NotaApp {
             }
             Msg::WaveBatch { token, kind, result } => self.on_wave_batch(token, kind, result),
             Msg::WaveFound(result) => self.on_wave_found(result),
+            Msg::Update { manual, result } => self.on_update(manual, result),
             Msg::Picked(kind, path) => {
                 if let Some(path) = path {
                     self.import_media(kind, path);
