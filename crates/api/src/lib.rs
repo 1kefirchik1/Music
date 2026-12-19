@@ -51,6 +51,10 @@ pub trait MusicApi: Send + Sync {
     async fn create_playlist(&self, _title: &str) -> Result<PlaylistInfo> {
         Err(ApiError::Unsupported)
     }
+    /// Удаляет личный плейлист целиком (треки остаются в каталоге).
+    async fn delete_playlist(&self, _owner: u64, _kind: u64) -> Result<()> {
+        Err(ApiError::Unsupported)
+    }
     /// Дописывает треки в конец плейлиста.
     async fn playlist_add(&self, _owner: u64, _kind: u64, _tracks: &[TrackRef]) -> Result<()> {
         Err(ApiError::Unsupported)

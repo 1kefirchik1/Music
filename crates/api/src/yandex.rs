@@ -611,6 +611,15 @@ impl MusicApi for YandexApi {
         Ok(playlist.into_info(uid))
     }
 
+    async fn delete_playlist(&self, owner: u64, kind: u64) -> Result<()> {
+        let uid = self.uid().await?;
+        if owner != uid {
+            return Err(ApiError::Unsupported);
+        }
+        let _: Value = self.post(&format!("/users/{uid}/playlists/{kind}/delete"), &[]).await?;
+        Ok(())
+    }
+
     async fn playlist_add(&self, owner: u64, kind: u64, tracks: &[TrackRef]) -> Result<()> {
         // Сервер принимает правку только вместе с номером версии плейлиста.
         let current: Value = self.get(&format!("/users/{owner}/playlists/{kind}"), &[]).await?;

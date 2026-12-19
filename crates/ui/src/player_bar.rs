@@ -50,7 +50,9 @@ impl NotaApp {
                     title.push_str(&format!(" ({version})"));
                 }
                 ui.add(egui::Label::new(RichText::new(title).size(15.0).color(theme::text())).truncate());
-                ui.add(egui::Label::new(RichText::new(track.artist_line()).size(13.0).color(theme::text_weak())).truncate());
+                if let Some(artist) = crate::list::artist_links_inline(ui, &track.artists, egui::FontId::proportional(13.0), theme::text_weak(), text_w) {
+                    self.actions.push(crate::list::open_artist_action(artist));
+                }
             });
             let liked = self.liked_ids.contains(&track.id);
             let color = if liked { theme::heart() } else { theme::text_weak() };

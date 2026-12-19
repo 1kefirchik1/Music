@@ -44,7 +44,10 @@ impl NotaApp {
                     ui.label(RichText::new(title).size(30.0).color(theme::text()));
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        ui.label(RichText::new(track.artist_line()).size(17.0).color(theme::text_weak()));
+                        let width = ui.available_width().min(520.0);
+                        if let Some(artist) = crate::list::artist_links_inline(ui, &track.artists, egui::FontId::proportional(17.0), theme::text_weak(), width) {
+                            this.actions.push(crate::list::open_artist_action(artist));
+                        }
                     });
                     if let Some(album) = &track.album {
                         ui.label(RichText::new(&album.title).size(14.0).color(theme::text_faint()));

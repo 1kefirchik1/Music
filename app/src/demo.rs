@@ -261,6 +261,12 @@ impl MusicApi for DemoApi {
         Ok(info)
     }
 
+    async fn delete_playlist(&self, _owner: u64, kind: u64) -> ApiResult<()> {
+        pause().await;
+        self.made.lock().unwrap().retain(|(i, _)| i.kind != kind);
+        Ok(())
+    }
+
     async fn playlist_add(&self, _owner: u64, kind: u64, tracks: &[TrackRef]) -> ApiResult<()> {
         pause().await;
         let found: Vec<Track> = tracks.iter().filter_map(|r| self.find(&r.id).cloned()).collect();

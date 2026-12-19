@@ -19,6 +19,11 @@ pub struct Settings {
     pub style: String,
     /// Смайлик рядом с ником (пусто — без него).
     pub badge: String,
+    /// Глобальные сочетания клавиш (Ctrl+Alt+пробел и стрелки).
+    pub hotkeys: bool,
+    /// Показывать трек в статусе Discord и идентификатор приложения Discord.
+    pub discord: bool,
+    pub discord_app_id: String,
     /// Настройки «Моей волны»: настроение, новизна, язык.
     pub wave: [String; 3],
     /// Имена файлов аватарки и баннера в папке `profile`.
@@ -72,6 +77,9 @@ impl Default for Settings {
             window: None,
             style: "sun".into(),
             badge: String::new(),
+            hotkeys: true,
+            discord: false,
+            discord_app_id: String::new(),
             wave: ["all".into(), "default".into(), "any".into()],
             avatar: None,
             banner: None,
@@ -133,6 +141,7 @@ impl Settings {
         }
         self.sound = SoundSettings::from(EffectSettings::from(&self.sound));
         self.badge = self.badge.trim().chars().take(4).collect();
+        self.discord_app_id = self.discord_app_id.chars().filter(char::is_ascii_digit).take(24).collect();
         self.window = self
             .window
             .filter(|[w, h]| w.is_finite() && h.is_finite() && *w >= 400.0 && *h >= 300.0 && *w <= 10_000.0 && *h <= 10_000.0);

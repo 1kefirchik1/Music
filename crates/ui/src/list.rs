@@ -36,6 +36,75 @@ pub fn fit(painter: &Painter, text: &str, font: FontId, color: Color32, max_widt
     painter.layout_job(job)
 }
 
+/// Имена исполнителей по одному: на каждое можно нажать, чтобы открыть его страницу.
+/// Рисуется от `origin`, влезает в `max_w` (остальное заменяется многоточием).
+pub fn artist_links<'a>(
+    ui: &mut Ui,
+    painter: &Painter,
+    origin: egui::Pos2,
+    artists: &'a [ym_api::ArtistRef],
+    font: FontId,
+    color: Color32,
+    max_w: f32,
+) -> Option<&'a ym_api::ArtistRef> {
+    let mut x = 0.0;
+    let mut clicked = None;
+    for (i, artist) in artists.iter().enumerate() {
+        let sep = if i == 0 { "" } else { ", " };
+        if !sep.is_empty() {
+            let galley = painter.layout_no_wrap(sep.to_owned(), font.clone(), color);
+            if x + galley.size().x > max_w {
+                break;
+            }
+            painter.galley(origin + vec2(x, 0.0), galley.clone(), color);
+            x += galley.size().x;
+        }
+        let galley = painter.layout_no_wrap(artist.name.clone(), font.clone(), color);
+        let width = galley.size().x;
+        let last = i + 1 == artists.len();
+        if x + width > max_w {
+            let room = (max_w - x).max(0.0);
+            if room > 20.0 {
+                let cut = fit(painter, &artist.name, font.clone(), color, room);
+                painter.galley(origin + vec2(x, 0.0), cut, color);
+            }
+            break;
+        }
+        let rect = Rect::from_min_size(origin + vec2(x, 0.0), galley.size());
+        let response = ui.interact(rect, ui.scope_id().with(("artist-link", origin.x as i32, origin.y as i32, i)), Sense::click());
+        let shade = if response.hovered() { theme::text() } else { color };
+        painter.galley(rect.min, galley, shade);
+        if response.hovered() {
+            painter.hline(rect.x_range(), rect.bottom() - 1.0, egui::Stroke::new(1.0, shade));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if response.clicked() {
+            clicked = Some(artist);
+        }
+        x += width;
+        let _ = last;
+    }
+    clicked
+}
+
+/// То же, но сам занимает место в строке.
+pub fn artist_links_inline<'a>(
+    ui: &mut Ui,
+    artists: &'a [ym_api::ArtistRef],
+    font: FontId,
+    color: Color32,
+    max_w: f32,
+) -> Option<&'a ym_api::ArtistRef> {
+    let height = ui.painter().layout_no_wrap("Ag".to_owned(), font.clone(), color).size().y;
+    let (rect, _) = ui.allocate_exact_size(vec2(max_w, height), Sense::hover());
+    let painter = ui.painter_at(rect);
+    artist_links(ui, &painter, rect.min, artists, font, color, max_w)
+}
+
+pub fn open_artist_action(artist: &ym_api::ArtistRef) -> Action {
+    Action::OpenArtist { id: artist.id.clone(), name: artist.name.clone(), cover: artist.cover.clone() }
+}
+
 pub fn track_list(ui: &mut Ui, lc: &mut ListCtx, key: &str, tracks: &Arc<Vec<Track>>, mode: ListMode) {
     ui.spacing_mut().item_spacing.y = 2.0;
     egui::ScrollArea::vertical()
@@ -125,12 +194,16 @@ fn track_row(ui: &mut Ui, lc: &mut ListCtx, tracks: &Arc<Vec<Track>>, index: usi
     }
     job.wrap = TextWrapping::truncate_at_width(max_w);
     let title = painter.layout_job(job);
-    let artist = fit(&painter, &track.artist_line(), FontId::proportional(13.0), weak, max_w);
-    let block_h = title.size().y + artist.size().y + 2.0;
+    let artist_font = FontId::proportional(13.0);
+    let artist_h = painter.layout_no_wrap("Ag".to_owned(), artist_font.clone(), weak).size().y;
+    let block_h = title.size().y + artist_h + 2.0;
     let top = rect.center().y - block_h / 2.0;
     let artist_y = top + title.size().y + 2.0;
     painter.galley(pos2(text_left, top), title, title_color);
-    painter.galley(pos2(text_left, artist_y), artist, weak);
+    let artist_hit = artist_links(ui, &painter, pos2(text_left, artist_y), &track.artists, artist_font, weak, max_w);
+    if let Some(artist) = artist_hit {
+        lc.actions.push(open_artist_action(artist));
+    }
     if show_album {
         if let Some(album) = &track.album {
             let galley = fit(&painter, &album.title, FontId::proportional(13.5), weak, album_w);

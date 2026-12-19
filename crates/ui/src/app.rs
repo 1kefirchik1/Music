@@ -126,6 +126,7 @@ pub(crate) enum Msg {
     LikedChunk { tracks: Vec<Track>, done: bool },
     LikedFailed(Failure),
     Playlists(Result<Vec<PlaylistInfo>, Failure>),
+    PlaylistDeleted(PlaylistInfo, Result<(), Failure>),
     Tracks(ListKey, Result<Vec<Track>, Failure>),
     Search(u64, Result<SearchResults, Failure>),
     LikeFailed { id: String, liked: bool, text: String },
@@ -154,6 +155,8 @@ pub(crate) enum Action {
     Navigate(View),
     Back,
     Refresh,
+    AskDeletePlaylist(PlaylistInfo),
+    DeletePlaylist(PlaylistInfo),
     Send(Command),
     BeginLogin,
     CancelLogin,
@@ -203,6 +206,8 @@ pub struct NotaApp {
     icon_handles: Vec<eframe::egui::TextureHandle>,
     pub(crate) icons_found: usize,
     pub(crate) account_menu: bool,
+    /// Плейлист, удаление которого ждёт подтверждения.
+    pub(crate) confirm_delete: Option<PlaylistInfo>,
     pub(crate) wallpaper_key: (bool, u8),
 
     pub(crate) screen: Screen,
@@ -260,6 +265,7 @@ impl NotaApp {
             icon_handles: Vec::new(),
             icons_found: 0,
             account_menu: false,
+            confirm_delete: None,
             wallpaper_key: (false, 255),
             settings,
             settings_changed: None,
@@ -297,7 +303,18 @@ impl NotaApp {
         app.load_saved_profile();
         app.start_session();
         app.check_update(false);
+        app.apply_system();
         app
+    }
+
+    /// Передаёт системе настройки клавиш и Discord.
+    pub(crate) fn apply_system(&mut self) {
+        let app_id = self.settings.discord_app_id.trim().to_owned();
+        let options = crate::SystemOptions {
+            hotkeys: self.settings.hotkeys,
+            discord_app_id: (self.settings.discord && !app_id.is_empty()).then_some(app_id),
+        };
+        self.hooks.configure(&options);
     }
 
     pub(crate) fn settings_dirty(&mut self) {
@@ -446,6 +463,15 @@ impl NotaApp {
         let (api, em) = (self.api.clone(), self.emitter());
         self.rt.spawn(async move {
             em.send(Msg::Playlists(api.playlists().await.map_err(Failure::from)));
+        });
+    }
+
+    fn delete_playlist(&mut self, info: PlaylistInfo) {
+        self.confirm_delete = None;
+        let (api, em) = (self.api.clone(), self.emitter());
+        self.rt.spawn(async move {
+            let result = api.delete_playlist(info.owner, info.kind).await.map_err(Failure::from);
+            em.send(Msg::PlaylistDeleted(info, result));
         });
     }
 
@@ -604,6 +630,25 @@ impl NotaApp {
                     }
                 }
             },
+            Msg::PlaylistDeleted(info, result) => match result {
+                Ok(()) => {
+                    if let Loadable::Ready(lists) = &self.playlists {
+                        let rest: Vec<PlaylistInfo> =
+                            lists.iter().filter(|p| !(p.owner == info.owner && p.kind == info.kind)).cloned().collect();
+                        self.playlists = Loadable::Ready(Arc::new(rest));
+                    }
+                    self.lists.remove(&ListKey::Playlist(info.owner, info.kind));
+                    if self.view == View::Playlist(info.clone()) {
+                        self.actions.push(Action::Navigate(View::Playlists));
+                    }
+                    self.toast(format!("Плейлист «{}» удалён", info.title), false);
+                }
+                Err(failure) => {
+                    if let Some(text) = self.fail(failure) {
+                        self.toast(format!("Не удалось удалить: {text}"), true);
+                    }
+                }
+            },
             Msg::Tracks(key, result) => match result {
                 Ok(tracks) => {
                     self.lists.insert(key, Loadable::Ready(Arc::new(tracks)));
@@ -719,6 +764,8 @@ impl NotaApp {
                 }
             }
             Action::Refresh => self.refresh(),
+            Action::AskDeletePlaylist(info) => self.confirm_delete = Some(info),
+            Action::DeletePlaylist(info) => self.delete_playlist(info),
             Action::Send(command) => self.player.send(command),
             Action::BeginLogin => self.begin_login(),
             Action::CancelLogin => self.cancel_login(),
@@ -927,6 +974,7 @@ impl eframe::App for NotaApp {
             Screen::Offline(_) => self.draw_offline(ui),
             Screen::Main => self.draw_main(ui),
         }
+        self.draw_confirm_delete(&ctx);
         self.draw_toast(ui);
         self.paint_drop_hint(&ctx);
         self.run_actions();

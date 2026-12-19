@@ -8,6 +8,8 @@ mod demo;
 #[cfg(any(debug_assertions, feature = "demo"))]
 mod selftest;
 #[cfg(windows)]
+mod system_win;
+#[cfg(windows)]
 mod windows;
 
 use std::fs::{File, OpenOptions};

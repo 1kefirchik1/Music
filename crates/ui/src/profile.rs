@@ -259,6 +259,8 @@ impl NotaApp {
                 ui.add_space(26.0);
                 self.badge_section(ui);
                 ui.add_space(24.0);
+                self.integrations_section(ui);
+                ui.add_space(24.0);
                 self.style_section(ui);
                 ui.add_space(24.0);
                 self.background_section(ui);
@@ -485,6 +487,49 @@ impl NotaApp {
             .show(ui, |ui| grid(ui, &SYMBOLS, &current));
         if let Some(badge) = pick {
             self.settings.badge = badge.to_owned();
+            self.settings_dirty();
+        }
+    }
+
+    /// Клавиши и статус в Discord: всё выключается галочками.
+    fn integrations_section(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Клавиши и Discord").size(20.0).color(theme::text()));
+        ui.add_space(8.0);
+        let mut changed = false;
+        let mut hotkeys = self.settings.hotkeys;
+        if ui.checkbox(&mut hotkeys, "Глобальные клавиши (работают, даже когда окно свёрнуто)").changed() {
+            self.settings.hotkeys = hotkeys;
+            changed = true;
+        }
+        ui.label(
+            RichText::new("Ctrl+Alt+Пробел — пауза, Ctrl+Alt+← / → — трек назад и вперёд, Ctrl+Alt+↑ / ↓ — громкость, Ctrl+Alt+N — показать или спрятать окно.")
+                .size(12.5)
+                .color(theme::text_faint()),
+        );
+        ui.add_space(10.0);
+        let mut discord = self.settings.discord;
+        if ui.checkbox(&mut discord, "Показывать в Discord, что я слушаю").changed() {
+            self.settings.discord = discord;
+            changed = true;
+        }
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ID приложения Discord").color(theme::text_weak()));
+            let edit = egui::TextEdit::singleline(&mut self.settings.discord_app_id)
+                .desired_width(220.0)
+                .hint_text("цифры");
+            if ui.add(edit).lost_focus() {
+                changed = true;
+            }
+        });
+        ui.label(
+            RichText::new("Создай приложение на discord.com/developers, назови его «Нота» (это название увидят друзья) и скопируй Application ID. Статус виден только пока Discord запущен.")
+                .size(12.5)
+                .color(theme::text_faint()),
+        );
+        if changed {
+            self.settings.discord_app_id.retain(|c| c.is_ascii_digit());
+            self.apply_system();
             self.settings_dirty();
         }
     }

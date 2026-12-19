@@ -3,6 +3,7 @@
 mod app;
 mod badges;
 mod covers;
+pub mod discord;
 mod fonts;
 mod hooks;
 mod icon_assets;
@@ -25,7 +26,7 @@ use eframe::egui;
 use ym_player::{Observer, PlayerState, Repeat, Status};
 
 pub use app::{NotaApp, Services};
-pub use hooks::{NoHooks, PlatformHooks, WindowCommand};
+pub use hooks::{NoHooks, PlatformHooks, SystemOptions, WindowCommand};
 pub use settings::Settings;
 pub use theme::Style;
 

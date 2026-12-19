@@ -57,6 +57,9 @@ impl NotaApp {
                     .send()
                     .await
                     .map_err(|e| e.to_string())?;
+                if response.status().as_u16() == 404 {
+                    return Err("на GitHub ещё нет ни одного релиза (или репозиторий закрыт)".to_owned());
+                }
                 if !response.status().is_success() {
                     return Err(format!("GitHub ответил {}", response.status().as_u16()));
                 }

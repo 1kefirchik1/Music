@@ -15,7 +15,18 @@ pub enum WindowCommand {
     Quit,
 }
 
+/// Настройки, которые нужно передать системе: сочетания клавиш и Discord.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SystemOptions {
+    pub hotkeys: bool,
+    /// Идентификатор приложения Discord; `None` — статус выключен.
+    pub discord_app_id: Option<String>,
+}
+
 pub trait PlatformHooks {
+    /// Включает или выключает глобальные клавиши и статус Discord.
+    fn configure(&mut self, _options: &SystemOptions) {}
+
     /// Есть ли значок в трее. Без него окно нельзя прятать.
     fn has_tray(&self) -> bool {
         false

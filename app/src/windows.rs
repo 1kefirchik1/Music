@@ -18,7 +18,10 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
 };
 use ym_player::{Command, PlayerHandle, PlayerState, Status};
-use ym_ui::{PlatformHooks, WindowCommand, APP_NAME};
+use ym_ui::discord::{Activity, Presence};
+use ym_ui::{PlatformHooks, SystemOptions, WindowCommand, APP_NAME};
+
+use crate::system_win::{open_discord, Hotkeys};
 
 const MUTEX_NAME: &str = "Local\\Nota.SingleInstance";
 const SHOW_EVENT_NAME: &str = "Local\\Nota.ShowWindow";
@@ -73,6 +76,13 @@ pub struct WindowsHooks {
     controls: Option<MediaControls>,
     commands: Receiver<WindowCommand>,
     last_track: Option<String>,
+    player: PlayerHandle,
+    window_tx: Sender<WindowCommand>,
+    ctx: egui::Context,
+    hotkeys: Option<Hotkeys>,
+    presence: Option<(String, Presence)>,
+    /// Что уже отправлено в Discord: трек и играет ли он.
+    sent_presence: Option<(String, bool)>,
 }
 
 impl WindowsHooks {
@@ -80,6 +90,7 @@ impl WindowsHooks {
         let ctx = cc.egui_ctx.clone();
         let (tx, commands) = mpsc::channel();
         watch_show_requests(tx.clone(), ctx.clone());
+        let (window_tx, window_ctx) = (tx.clone(), ctx.clone());
         let tray = match build_tray(tx, ctx, player.clone()) {
             Ok(tray) => Some(tray),
             Err(e) => {
@@ -87,8 +98,19 @@ impl WindowsHooks {
                 None
             }
         };
-        let controls = build_media_controls(cc, player);
-        Self { tray, controls, commands, last_track: None }
+        let controls = build_media_controls(cc, player.clone());
+        Self {
+            tray,
+            controls,
+            commands,
+            last_track: None,
+            player,
+            window_tx,
+            ctx: window_ctx,
+            hotkeys: None,
+            presence: None,
+            sent_presence: None,
+        }
     }
 }
 
@@ -186,6 +208,28 @@ fn build_media_controls(cc: &eframe::CreationContext<'_>, player: PlayerHandle) 
 }
 
 impl PlatformHooks for WindowsHooks {
+    fn configure(&mut self, options: &SystemOptions) {
+        if options.hotkeys && self.hotkeys.is_none() {
+            self.hotkeys = Hotkeys::start(self.player.clone(), self.window_tx.clone(), self.ctx.clone());
+        } else if !options.hotkeys {
+            self.hotkeys = None;
+        }
+        match &options.discord_app_id {
+            Some(id) if self.presence.as_ref().map(|p| &p.0) != Some(id) => {
+                self.presence = Some((id.clone(), Presence::spawn(id.clone(), open_discord)));
+                self.sent_presence = None;
+                let state = self.player.state();
+                self.player_changed(&state);
+            }
+            None => {
+                if let Some((_, presence)) = self.presence.take() {
+                    presence.set(None);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn has_tray(&self) -> bool {
         self.tray.is_some()
     }
@@ -230,6 +274,21 @@ impl PlatformHooks for WindowsHooks {
     }
 
     fn player_changed(&mut self, state: &PlayerState) {
+        if let Some((_, presence)) = &self.presence {
+            let playing = state.status == Status::Playing;
+            let key = state.track.as_ref().map(|t| (t.id.clone(), playing));
+            if key != self.sent_presence {
+                self.sent_presence = key;
+                presence.set(match &state.track {
+                    Some(track) if playing => Some(Activity {
+                        title: track.title.clone(),
+                        artist: track.artist_line(),
+                        started_at: Some(ym_ui::discord::now_secs().saturating_sub(state.position.as_secs())),
+                    }),
+                    _ => None,
+                });
+            }
+        }
         if let Some(tray) = &self.tray {
             let tip = match &state.track {
                 Some(track) if state.status != Status::Stopped => {

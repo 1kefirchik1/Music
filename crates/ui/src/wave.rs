@@ -39,6 +39,9 @@ pub(crate) struct WaveState {
     last_position: Duration,
     last_duration: Duration,
     retry_at: Option<Instant>,
+    /// Волна запускается: пока не заиграл её первый трек, прежний (чужой) трек не считается «своим выбором».
+    starting_since: Option<Instant>,
+    first_track: Option<String>,
     /// Откуда берётся радио: «user:onyourwave» или «track:ID».
     pub station: String,
     /// Подпись, если волна запущена по треку.
@@ -90,6 +93,8 @@ impl NotaApp {
         w.batch_of.clear();
         w.current = None;
         w.retry_at = None;
+        w.first_track = None;
+        w.starting_since = Some(Instant::now());
         self.wave_fetch(Fetch::First, None, true);
     }
 
@@ -131,15 +136,18 @@ impl NotaApp {
     }
 
     pub(crate) fn on_wave_batch(&mut self, token: u64, kind: Fetch, result: Result<WaveBatch, Failure>) {
+        if token == self.wave.token {
+            self.wave.fetching = false;
+        }
         if token != self.wave.token || !self.wave.active {
             return;
         }
-        self.wave.fetching = false;
         let batch = match result {
             Ok(batch) => batch,
             Err(failure) => {
                 if kind == Fetch::First {
                     self.wave.active = false;
+                    self.wave.starting_since = None;
                 } else {
                     self.wave.retry_at = Some(Instant::now() + RETRY_AFTER);
                 }
@@ -160,6 +168,7 @@ impl NotaApp {
         if fresh.is_empty() {
             if kind == Fetch::First {
                 self.wave.active = false;
+                self.wave.starting_since = None;
                 self.toast("Волна не вернула ни одного трека. Попробуйте ещё раз чуть позже.", true);
             } else {
                 self.wave.retry_at = Some(Instant::now() + RETRY_AFTER);
@@ -185,6 +194,7 @@ impl NotaApp {
                     self.player.send(Command::CycleRepeat);
                 }
                 self.wave_feedback(batch.batch_id.clone(), WaveEvent::RadioStarted);
+                self.wave.first_track = fresh.first().map(|t| t.id.clone());
                 self.player.send(Command::PlayTracks { tracks: fresh, start: 0 });
             }
             Fetch::More => {
@@ -226,6 +236,16 @@ impl NotaApp {
             return;
         }
         let id = self.state.track.as_ref().map(|t| t.id.clone());
+        // Волна запускается: старый трек ещё играет, это не выбор пользователя.
+        if let Some(since) = self.wave.starting_since {
+            let arrived = self.wave.first_track.is_some() && id == self.wave.first_track;
+            if arrived || since.elapsed() > Duration::from_secs(25) {
+                self.wave.starting_since = None;
+            } else {
+                self.ctx.request_repaint_after(Duration::from_millis(300));
+                return;
+            }
+        }
         // Пользователь включил что-то своё: волна заканчивается.
         let foreign = id.as_ref().is_some_and(|id| !self.wave.known.contains(id));
         if id != self.wave.current {

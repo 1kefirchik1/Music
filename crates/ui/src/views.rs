@@ -530,6 +530,11 @@ impl NotaApp {
                     {
                         self.actions.push(Action::Refresh);
                     }
+                    if let View::Playlist(info) = &self.view {
+                        if self.can_delete(info) && widgets::pill(ui, "Удалить", false).clicked() {
+                            self.actions.push(Action::AskDeletePlaylist(info.clone()));
+                        }
+                    }
                 });
             });
         });
@@ -614,8 +619,17 @@ impl NotaApp {
                             for i in range {
                                 let p: &PlaylistInfo = &lists[i];
                                 let sub = tracks_word_opt(p.track_count as usize);
-                                if list::entity_row(ui, &mut self.covers, None, false, &p.title, &sub).clicked() {
+                                let row = list::entity_row(ui, &mut self.covers, None, false, &p.title, &sub);
+                                if row.clicked() {
                                     self.actions.push(Action::Open(View::Playlist(p.clone())));
+                                }
+                                if self.can_delete(p) {
+                                    row.context_menu(|ui| {
+                                        if ui.button("Удалить плейлист").clicked() {
+                                            self.actions.push(Action::AskDeletePlaylist(p.clone()));
+                                            ui.close();
+                                        }
+                                    });
                                 }
                             }
                         });
@@ -685,6 +699,21 @@ impl NotaApp {
                         }
                     });
                 });
+            let query = self.search.text.trim().to_owned();
+            if !query.is_empty() {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.label(RichText::new("Искать ещё на:").color(theme::text_weak()));
+                    let q = encode_query(&query);
+                    if widgets::pill(ui, "SoundCloud", false).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://soundcloud.com/search?q={q}")));
+                    }
+                    if widgets::pill(ui, "Spotify", false).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://open.spotify.com/search/{q}")));
+                    }
+                });
+            }
             ui.add_space(12.0);
 
             match self.search.results.clone() {
@@ -779,6 +808,48 @@ impl NotaApp {
     }
 
     /// Всплывающее сообщение над плеером.
+    /// Можно ли удалить плейлист: только свой и не «Мне нравится».
+    pub(crate) fn can_delete(&self, info: &PlaylistInfo) -> bool {
+        info.kind != 3 && self.account.as_ref().is_some_and(|a| a.uid == info.owner)
+    }
+
+    /// Окно «Удалить плейлист?».
+    pub(crate) fn draw_confirm_delete(&mut self, ctx: &egui::Context) {
+        let Some(info) = self.confirm_delete.clone() else { return };
+        let mut close = false;
+        egui::Window::new("confirm-delete")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .frame(
+                Frame::new()
+                    .fill(theme::card())
+                    .stroke(Stroke::new(1.0, theme::overlay(30)))
+                    .corner_radius(theme::r(14.0) as u8)
+                    .inner_margin(Margin::symmetric(24, 20)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(340.0);
+                ui.label(RichText::new(format!("Удалить «{}»?", info.title)).size(18.0).color(theme::text()));
+                ui.add_space(6.0);
+                ui.label(RichText::new("Плейлист пропадёт из аккаунта. Сами треки останутся.").color(theme::text_weak()));
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if widgets::pill(ui, "Удалить", true).clicked() {
+                        self.actions.push(Action::DeletePlaylist(info.clone()));
+                        close = true;
+                    }
+                    if widgets::pill(ui, "Отмена", false).clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close || ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.confirm_delete = None;
+        }
+    }
+
     pub(crate) fn draw_toast(&mut self, ui: &mut Ui) {
         let Some(toast) = &self.toast else { return };
         let now = Instant::now();
@@ -807,10 +878,34 @@ impl NotaApp {
     }
 }
 
+/// Кодирует текст для адреса: всё, кроме букв латиницы, цифр и `-_.~`, — в %XX.
+pub(crate) fn encode_query(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 fn tracks_word_opt(n: usize) -> String {
     if n == 0 {
         String::new()
     } else {
         theme::tracks_word(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_query;
+
+    #[test]
+    fn encodes_cyrillic_and_spaces() {
+        assert_eq!(encode_query("a b"), "a%20b");
+        assert_eq!(encode_query("Ёж"), "%D0%81%D0%B6");
     }
 }
