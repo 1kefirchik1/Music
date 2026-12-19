@@ -51,3 +51,5 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; После тихого обновления из самой Ноты запускаем её снова.
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent

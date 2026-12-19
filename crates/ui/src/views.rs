@@ -363,8 +363,8 @@ impl NotaApp {
                 let galley = crate::list::fit(ui.painter(), &text, FontId::proportional(14.0), theme::on_accent(), pill.width() - 44.0);
                 ui.painter().galley(pos2(pill.left() + 34.0, pill.center().y - galley.size().y / 2.0), galley, theme::on_accent());
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(60));
-                if hit.on_hover_text("Открыть страницу обновления на GitHub").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(&info.url));
+                if hit.on_hover_text("Установить новую версию").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.update_dialog = crate::update::UpdateDialog::Ask;
                 }
                 ui.add_space(6.0);
             }

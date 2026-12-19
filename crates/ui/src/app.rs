@@ -131,6 +131,7 @@ pub(crate) enum Msg {
     Search(u64, Result<SearchResults, Failure>),
     LikeFailed { id: String, liked: bool, text: String },
     WaveBatch { token: u64, kind: Fetch, result: Result<WaveBatch, Failure> },
+    UpdateDownloaded(Result<std::path::PathBuf, String>),
     Update { manual: bool, result: Result<Option<crate::update::UpdateInfo>, String> },
     WaveFound(Result<Vec<Track>, Failure>),
     Picked(Kind, Option<std::path::PathBuf>),
@@ -208,6 +209,8 @@ pub struct NotaApp {
     pub(crate) account_menu: bool,
     /// Плейлист, удаление которого ждёт подтверждения.
     pub(crate) confirm_delete: Option<PlaylistInfo>,
+    pub(crate) update_dialog: crate::update::UpdateDialog,
+    pub(crate) update_progress: Arc<crate::update::Progress>,
     pub(crate) wallpaper_key: (bool, u8),
 
     pub(crate) screen: Screen,
@@ -242,6 +245,7 @@ impl NotaApp {
     pub fn new(cc: &eframe::CreationContext<'_>, services: Services) -> Self {
         let ctx = cc.egui_ctx.clone();
         crate::fonts::install(&ctx);
+        theme::set_custom(theme::CustomTheme { bg: services.settings.custom_bg, accent: services.settings.custom_accent });
         theme::set_style(&ctx, Style::from_id(&services.settings.style));
         let Services { runtime, http, session, api, player, hooks, settings } = services;
         let (tx, rx) = mpsc::channel();
@@ -266,6 +270,8 @@ impl NotaApp {
             icons_found: 0,
             account_menu: false,
             confirm_delete: None,
+            update_dialog: crate::update::UpdateDialog::Hidden,
+            update_progress: Arc::default(),
             wallpaper_key: (false, 255),
             settings,
             settings_changed: None,
@@ -691,6 +697,7 @@ impl NotaApp {
             Msg::WaveBatch { token, kind, result } => self.on_wave_batch(token, kind, result),
             Msg::WaveFound(result) => self.on_wave_found(result),
             Msg::Update { manual, result } => self.on_update(manual, result),
+            Msg::UpdateDownloaded(result) => self.on_update_downloaded(result),
             Msg::Picked(kind, path) => {
                 if let Some(path) = path {
                     self.import_media(kind, path);
@@ -854,8 +861,35 @@ impl NotaApp {
         }
     }
 
+    /// Подкрашивает акцент под обложку играющего трека (если это включено).
+    /// Закрывает приложение насовсем (мимо «свернуть в трей»).
+    pub(crate) fn quit_app(&mut self) {
+        self.quitting = true;
+        self.ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
+    fn sync_cover_accent(&mut self, ctx: &egui::Context, state: &ym_player::PlayerState) {
+        let wanted = if self.settings.cover_accent {
+            match state.track.as_ref().and_then(|t| t.cover.as_deref()) {
+                // Обложка ещё грузится: оставляем прежний цвет, не мигаем.
+                Some(url) => match self.covers.color(url, 200) {
+                    Some(color) => Some(color),
+                    None => return,
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
+        if theme::set_cover_accent(wanted) {
+            theme::apply(ctx);
+            ctx.request_repaint();
+        }
+    }
+
     fn sync_player(&mut self, ctx: &egui::Context) {
         let state = self.player.state();
+        self.sync_cover_accent(ctx, &state);
         if state.error != self.last_error {
             if let Some(text) = &state.error {
                 let text = text.clone();
@@ -975,6 +1009,7 @@ impl eframe::App for NotaApp {
             Screen::Main => self.draw_main(ui),
         }
         self.draw_confirm_delete(&ctx);
+        self.draw_update_dialog(&ctx);
         self.draw_toast(ui);
         self.paint_drop_hint(&ctx);
         self.run_actions();

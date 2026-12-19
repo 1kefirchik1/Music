@@ -1,6 +1,7 @@
-//! Оформление: семь стилей, цвета, шрифты, отступы. Палитра выбирается на лету.
+//! Оформление: семь готовых стилей и «Своя» тема, цвета, шрифты, отступы. Палитра выбирается на лету.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
+use std::sync::Mutex;
 
 use eframe::egui::{self, vec2, Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle};
 
@@ -14,10 +15,13 @@ pub enum Style {
     Ocean,
     Hybrid,
     Sun,
+    /// Палитра собирается из двух цветов, выбранных пользователем.
+    Custom,
 }
 
 impl Style {
-    pub const ALL: [Style; 7] = [Style::Nota, Style::Sunset, Style::Neon, Style::Paper, Style::Ocean, Style::Hybrid, Style::Sun];
+    pub const ALL: [Style; 8] =
+        [Style::Nota, Style::Sunset, Style::Neon, Style::Paper, Style::Ocean, Style::Hybrid, Style::Sun, Style::Custom];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -28,6 +32,7 @@ impl Style {
             Style::Ocean => "ocean",
             Style::Hybrid => "hybrid",
             Style::Sun => "sun",
+            Style::Custom => "custom",
         }
     }
 
@@ -40,6 +45,7 @@ impl Style {
             Style::Ocean => "Океан",
             Style::Hybrid => "Гибрид",
             Style::Sun => "Солнце",
+            Style::Custom => "Своя",
         }
     }
 
@@ -52,6 +58,7 @@ impl Style {
             Style::Ocean => "глубокий синий, мята",
             Style::Hybrid => "плавающие панели, лайм",
             Style::Sun => "графит, жёлтый",
+            Style::Custom => "свои два цвета",
         }
     }
 
@@ -59,11 +66,21 @@ impl Style {
         Self::ALL.into_iter().find(|s| s.id() == id).unwrap_or(Style::Nota)
     }
 
+    /// Палитра стиля без поправок под обложку.
     pub fn palette(self) -> &'static Palette {
+        if self == Style::Custom {
+            let ptr = CUSTOM_PAL.load(Ordering::Acquire);
+            // Пока своя тема ни разу не собиралась, показываем запасную палитру.
+            if !ptr.is_null() {
+                // SAFETY: указатель получен из `Box::leak` и никогда не освобождается.
+                return unsafe { &*ptr };
+            }
+        }
         &PALETTES[self as usize]
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct Palette {
     pub light: bool,
     /// Плавающие скруглённые панели с зазорами (стиль «Гибрид»).
@@ -94,7 +111,7 @@ const fn c(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-static PALETTES: [Palette; 7] = [
+static PALETTES: [Palette; 8] = [
     // Нота
     Palette {
         light: false, floating: false, round: 1.0, canvas: c(0x121217),
@@ -151,9 +168,25 @@ static PALETTES: [Palette; 7] = [
         on_accent: c(0x141100), text: c(0xF5F5F5), text_weak: c(0xBABABA), text_faint: c(0x959595),
         heart: c(0xFF5470), danger: c(0xFF6E6E), warn: c(0xFFB44D),
     },
+    // Своя (запасная, пока не собрана)
+    Palette {
+        light: false, floating: false, round: 1.2, canvas: c(0x000000),
+        bg: c(0x000000), sidebar: c(0x000000), bar: c(0x0C0C0C), card: c(0x1A1A1A), hover: c(0x242424),
+        selected: c(0x2B2B2B), accent: c(0xFFE500), accent_hover: c(0xFFEE55), accent_dark: c(0xE6CE00),
+        on_accent: c(0x141100), text: c(0xF5F5F5), text_weak: c(0xBABABA), text_faint: c(0x959595),
+        heart: c(0xFF5470), danger: c(0xFF6E6E), warn: c(0xFFB44D),
+    },
 ];
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
+/// Две краски своей темы: фон и акцент.
+static CUSTOM_IN: Mutex<CustomTheme> = Mutex::new(CustomTheme::DEFAULT);
+/// Собранная своя палитра и итоговая палитра (с поправкой под обложку). Утекают намеренно:
+/// это по ~150 байт на каждое изменение цвета, а ссылки живут до конца работы.
+static CUSTOM_PAL: AtomicPtr<Palette> = AtomicPtr::new(std::ptr::null_mut());
+static EFFECTIVE: AtomicPtr<Palette> = AtomicPtr::new(std::ptr::null_mut());
+/// Цвет обложки играющего трека, если включено «цвет под обложку».
+static COVER: Mutex<Option<Color32>> = Mutex::new(None);
 /// Прозрачность панелей поверх своего фона (255 — без фона, всё непрозрачное).
 static GLASS: AtomicU8 = AtomicU8::new(255);
 static WALLPAPER: AtomicBool = AtomicBool::new(false);
@@ -241,12 +274,125 @@ pub fn solid_bg() -> Color32 {
     p().bg
 }
 
+/// Цвета своей темы: фон и акцент, по три байта.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CustomTheme {
+    pub bg: [u8; 3],
+    pub accent: [u8; 3],
+}
+
+impl CustomTheme {
+    pub const DEFAULT: CustomTheme = CustomTheme { bg: [0x14, 0x16, 0x1C], accent: [0xFF, 0x6F, 0xB5] };
+}
+
+fn luma(c: Color32) -> f32 {
+    0.299 * f32::from(c.r()) + 0.587 * f32::from(c.g()) + 0.114 * f32::from(c.b())
+}
+
+/// Собирает полную палитру из фона и акцента: поверхности — это фон, чуть сдвинутый к цвету текста.
+fn derive(theme: CustomTheme) -> Palette {
+    let bg = Color32::from_rgb(theme.bg[0], theme.bg[1], theme.bg[2]);
+    let mut accent = Color32::from_rgb(theme.accent[0], theme.accent[1], theme.accent[2]);
+    let light = luma(bg) > 140.0;
+    let (text, black, white) = if light {
+        (Color32::from_rgb(0x1B, 0x1B, 0x22), Color32::from_rgb(0x1B, 0x1B, 0x22), Color32::WHITE)
+    } else {
+        (Color32::from_rgb(0xF2, 0xF2, 0xF6), Color32::BLACK, Color32::WHITE)
+    };
+    // Акцент должен отличаться от фона по яркости, иначе его не видно.
+    if (luma(accent) - luma(bg)).abs() < 60.0 {
+        accent = mix(accent, text, 0.45);
+    }
+    Palette {
+        light,
+        floating: false,
+        round: 1.2,
+        canvas: bg,
+        bg,
+        sidebar: if light { mix(bg, black, 0.05) } else { mix(bg, black, 0.35) },
+        bar: mix(bg, text, 0.04),
+        card: if light { Color32::WHITE } else { mix(bg, text, 0.07) },
+        hover: mix(bg, text, 0.11),
+        selected: mix(bg, accent, 0.28),
+        accent,
+        accent_hover: if light { mix(accent, black, 0.12) } else { mix(accent, white, 0.2) },
+        accent_dark: mix(accent, black, 0.2),
+        on_accent: if luma(accent) > 150.0 { Color32::from_rgb(0x10, 0x10, 0x14) } else { Color32::WHITE },
+        text,
+        text_weak: mix(text, bg, 0.26),
+        text_faint: mix(text, bg, 0.42),
+        heart: if light { Color32::from_rgb(0xD6, 0x33, 0x6C) } else { Color32::from_rgb(0xFF, 0x5C, 0x8A) },
+        danger: if light { Color32::from_rgb(0xC9, 0x2A, 0x2A) } else { Color32::from_rgb(0xFF, 0x6E, 0x6E) },
+        warn: if light { Color32::from_rgb(0xC7, 0x77, 0x00) } else { Color32::from_rgb(0xFF, 0xB4, 0x4D) },
+    }
+}
+
+fn leak(palette: Palette) -> *mut Palette {
+    Box::leak(Box::new(palette))
+}
+
+/// Пересобирает итоговую палитру: стиль + своя тема + цвет обложки.
+fn rebuild() {
+    let custom = *CUSTOM_IN.lock().unwrap_or_else(|e| e.into_inner());
+    let current = style();
+    if current == Style::Custom {
+        CUSTOM_PAL.store(leak(derive(custom)), Ordering::Release);
+    }
+    let base = current.palette();
+    let cover = *COVER.lock().unwrap_or_else(|e| e.into_inner());
+    let effective = match cover {
+        Some(accent) => {
+            let mut pal = *base;
+            pal.accent = accent;
+            pal.accent_hover = mix(accent, if pal.light { Color32::BLACK } else { Color32::WHITE }, 0.18);
+            pal.accent_dark = mix(accent, Color32::BLACK, 0.2);
+            pal.on_accent = if luma(accent) > 150.0 { Color32::from_rgb(0x10, 0x10, 0x14) } else { Color32::WHITE };
+            pal.selected = mix(pal.bg, accent, 0.26);
+            leak(pal)
+        }
+        None => base as *const Palette as *mut Palette,
+    };
+    EFFECTIVE.store(effective, Ordering::Release);
+}
+
+/// Задаёт цвета своей темы. `true`, если они поменялись (и стиль нужно применить заново).
+pub fn set_custom(theme: CustomTheme) -> bool {
+    {
+        let mut guard = CUSTOM_IN.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard == theme && !CUSTOM_PAL.load(Ordering::Acquire).is_null() {
+            return false;
+        }
+        *guard = theme;
+    }
+    CUSTOM_PAL.store(leak(derive(theme)), Ordering::Release);
+    rebuild();
+    true
+}
+
+/// Подкрашивает акцент под обложку (`None` — вернуть обычный). `true`, если цвет поменялся.
+pub fn set_cover_accent(color: Option<Color32>) -> bool {
+    {
+        let mut guard = COVER.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard == color {
+            return false;
+        }
+        *guard = color;
+    }
+    rebuild();
+    true
+}
+
 pub fn style() -> Style {
     Style::ALL[usize::from(CURRENT.load(Ordering::Relaxed)).min(Style::ALL.len() - 1)]
 }
 
 pub fn p() -> &'static Palette {
-    style().palette()
+    let ptr = EFFECTIVE.load(Ordering::Acquire);
+    if ptr.is_null() {
+        return style().palette();
+    }
+    // SAFETY: указатель всегда из `Box::leak` или из статической таблицы, оба живут вечно.
+    unsafe { &*ptr }
 }
 
 macro_rules! colors {
@@ -271,6 +417,7 @@ pub fn r(v: f32) -> f32 {
 /// Включает стиль: палитра, шрифты, отступы.
 pub fn set_style(ctx: &egui::Context, style: Style) {
     CURRENT.store(style as u8, Ordering::Relaxed);
+    rebuild();
     apply(ctx);
 }
 
@@ -372,6 +519,18 @@ mod tests {
         }
         assert_eq!(Style::from_id("???"), Style::Nota);
         assert!(Style::Hybrid.palette().floating && Style::Paper.palette().light);
+    }
+
+    #[test]
+    fn custom_theme_is_derived_from_two_colors() {
+        let dark = derive(CustomTheme { bg: [0x10, 0x20, 0x30], accent: [0xFF, 0x00, 0x80] });
+        assert!(!dark.light);
+        assert_eq!(dark.bg, Color32::from_rgb(0x10, 0x20, 0x30));
+        let light = derive(CustomTheme { bg: [0xF0, 0xF0, 0xE8], accent: [0x20, 0x30, 0xC0] });
+        assert!(light.light && luma(light.text) < 80.0);
+        // Акцент, слишком похожий на фон, сдвигается, чтобы быть видимым.
+        let same = derive(CustomTheme { bg: [0x20, 0x20, 0x20], accent: [0x22, 0x22, 0x22] });
+        assert!((luma(same.accent) - luma(same.bg)).abs() >= 60.0);
     }
 
     #[test]

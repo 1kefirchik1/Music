@@ -15,8 +15,13 @@ pub struct Settings {
     /// Крестик окна прячет приложение в трей, а не закрывает.
     pub close_to_tray: bool,
     pub window: Option<[f32; 2]>,
-    /// Идентификатор стиля: `nota`, `sunset`, `neon`, `paper`, `ocean`, `hybrid`, `sun`.
+    /// Идентификатор стиля: `nota`, `sunset`, `neon`, `paper`, `ocean`, `hybrid`, `sun`, `custom`.
     pub style: String,
+    /// Цвета своей темы (стиль `custom`): фон и акцент.
+    pub custom_bg: [u8; 3],
+    pub custom_accent: [u8; 3],
+    /// Подкрашивать акцент под обложку играющего трека.
+    pub cover_accent: bool,
     /// Смайлик рядом с ником (пусто — без него).
     pub badge: String,
     /// Глобальные сочетания клавиш (Ctrl+Alt+пробел и стрелки).
@@ -76,6 +81,9 @@ impl Default for Settings {
             close_to_tray: true,
             window: None,
             style: "sun".into(),
+            custom_bg: [0x14, 0x16, 0x1C],
+            custom_accent: [0xFF, 0x6F, 0xB5],
+            cover_accent: false,
             badge: String::new(),
             hotkeys: true,
             discord: false,

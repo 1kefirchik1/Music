@@ -560,6 +560,33 @@ impl NotaApp {
             ui.add_space(gap - 8.0);
         }
         ui.add_space(8.0);
+        if current == Style::Custom {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Фон").color(theme::text_weak()));
+                let mut bg = self.settings.custom_bg;
+                let a = ui.color_edit_button_srgb(&mut bg).changed();
+                ui.add_space(14.0);
+                ui.label(RichText::new("Акцент").color(theme::text_weak()));
+                let mut accent = self.settings.custom_accent;
+                let b = ui.color_edit_button_srgb(&mut accent).changed();
+                if a || b {
+                    self.settings.custom_bg = bg;
+                    self.settings.custom_accent = accent;
+                    if theme::set_custom(theme::CustomTheme { bg, accent }) {
+                        theme::apply(ui.ctx());
+                    }
+                    self.settings_dirty();
+                }
+            });
+            ui.label(RichText::new("Остальные цвета (панели, текст, кнопки) подбираются сами из этих двух.").size(12.5).color(theme::text_faint()));
+            ui.add_space(8.0);
+        }
+        let mut cover = self.settings.cover_accent;
+        if ui.checkbox(&mut cover, "Цвет акцента под обложку играющего трека").changed() {
+            self.settings.cover_accent = cover;
+            self.settings_dirty();
+        }
+        ui.add_space(8.0);
         let own = self.icons_found;
         let (_, set_name) = icons::set_for(current.id());
         let folder = format!("icons\\{}\\", current.id());
