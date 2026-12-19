@@ -13,6 +13,8 @@ permissions:
 jobs:
   windows:
     runs-on: windows-latest
+    env:
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
     steps:
       - uses: actions/checkout@v4
 
@@ -22,8 +24,20 @@ jobs:
       - name: Кэш сборки
         uses: Swatinem/rust-cache@v2
 
+      # Тесты со звуком сами пропускаются, если на сервере нет звуковой карты.
       - name: Тесты
         run: cargo test --workspace
+
+      # Тег v0.2.0 -> версия программы 0.2.0: по ней приложение понимает, что вышло обновление.
+      - name: Версия из тега
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          $text = Get-Content Cargo.toml -Raw
+          $text = [regex]::Replace($text, '(?m)^version = ".*"', "version = `"$v`"", 1)
+          Set-Content Cargo.toml $text -NoNewline
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Сборка nota.exe
         run: cargo build --release -p ym-client
@@ -32,7 +46,8 @@ jobs:
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "installer\nota.iss"
+          $v = if ($env:VERSION) { $env:VERSION } else { "0.1.0" }
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" "installer\nota.iss"
           if (-not (Test-Path "installer\Output\Nota-Setup.exe")) { throw "установщик не собрался" }
 
       - name: Сохранить установщик
@@ -47,6 +62,7 @@ jobs:
           name: Nota-portable
           path: target/release/nota.exe
 
+      # При теге вида v0.1.0 файлы прикладываются к релизу на странице репозитория.
       - name: Выпустить релиз
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
@@ -54,3 +70,12 @@ jobs:
           files: |
             installer/Output/Nota-Setup.exe
             target/release/nota.exe
+
+      # Необязательно: сообщение друзьям в Discord. Нужен секрет DISCORD_WEBHOOK
+      # (Settings -> Secrets and variables -> Actions). Без него шаг пропускается.
+      - name: Сообщить в Discord
+        if: startsWith(github.ref, 'refs/tags/v') && env.DISCORD_WEBHOOK != ''
+        shell: pwsh
+        run: |
+          $body = @{ content = "Вышла новая версия Ноты: ${{ github.ref_name }}`nhttps://github.com/${{ github.repository }}/releases/latest" } | ConvertTo-Json
+          Invoke-RestMethod -Uri $env:DISCORD_WEBHOOK -Method Post -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes($body))
