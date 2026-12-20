@@ -1,7 +1,7 @@
 //! Смайлики рядом с ником. Это обычные значки Юникода, подобранные по духу аниме:
 //! чужие рисунки, персонажи и логотипы здесь не используются.
 
-pub const OSHI: [(&str, &str); 8] = [
+pub const ANIME: [(&str, &str); 97] = [
     ("⭐", "Звёздное дитя · сезон 1"),
     ("🌟", "Звёздное дитя · сезон 2"),
     ("💫", "Звёздное дитя · сезон 3"),
@@ -10,9 +10,6 @@ pub const OSHI: [(&str, &str); 8] = [
     ("🎭", "Звёздное дитя · театр"),
     ("🎬", "Звёздное дитя · кино"),
     ("✨", "Звёздное дитя · блеск"),
-];
-
-pub const ANIME: [(&str, &str); 89] = [
     ("🍥", "Наруто"),
     ("👒", "Ван-Пис"),
     ("🐉", "Драконий жемчуг"),
@@ -166,7 +163,7 @@ mod tests {
 
     #[test]
     fn badges_are_unique_and_short() {
-        let all: Vec<&str> = OSHI.iter().chain(ANIME.iter()).chain(SYMBOLS.iter()).map(|b| b.0).collect();
+        let all: Vec<&str> = ANIME.iter().chain(SYMBOLS.iter()).map(|b| b.0).collect();
         assert_eq!(all.len(), 150);
         let mut seen = std::collections::HashSet::new();
         for badge in &all {

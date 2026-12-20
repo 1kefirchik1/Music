@@ -1,7 +1,5 @@
-//! Глобальные сочетания клавиш и канал Discord для Windows.
+//! Глобальные сочетания клавиш для Windows.
 
-use std::fs::OpenOptions;
-use std::io;
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 
@@ -12,7 +10,6 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, PostThreadMessageW, MSG, WM_HOTKEY, WM_QUIT};
 use ym_player::{Command, PlayerHandle};
-use ym_ui::discord::Pipe;
 use ym_ui::WindowCommand;
 
 /// Ctrl+Alt+Пробел, ←, →, ↑, ↓ и N.
@@ -95,16 +92,4 @@ impl Drop for Hotkeys {
             let _ = handle.join();
         }
     }
-}
-
-/// Открывает именованный канал Discord (`discord-ipc-0` … `9`).
-pub fn open_discord() -> io::Result<Box<dyn Pipe>> {
-    let mut last = io::Error::other("Discord не запущен");
-    for n in 0..10 {
-        match OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\discord-ipc-{n}")) {
-            Ok(file) => return Ok(Box::new(file)),
-            Err(e) => last = e,
-        }
-    }
-    Err(last)
 }

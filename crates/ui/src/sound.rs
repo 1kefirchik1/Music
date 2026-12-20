@@ -1,6 +1,6 @@
-//! «Звук»: эквалайзер на 10 полос, пресеты, ширина стерео, эффект Хааса и скорость.
+//! Панель «Звук» над плеером: эквалайзер на 10 полос, пресеты, ширина стерео, эффект Хааса и скорость.
 
-use eframe::egui::{self, vec2, Align, Layout, RichText, Ui};
+use eframe::egui::{self, vec2, Align, Align2, Frame, Layout, Margin, RichText, Stroke};
 use ym_player::{preset_name, EffectSettings, BANDS, BAND_RANGE_DB, MAX_HAAS_MS, PRESETS};
 
 use crate::app::NotaApp;
@@ -15,20 +15,44 @@ fn band_label(freq: f32) -> String {
 }
 
 impl NotaApp {
-    pub(crate) fn view_sound(&mut self, ui: &mut Ui) {
+    /// Плавающая панель эквалайзера над плеером. Закрывается Esc или нажатием мимо.
+    pub(crate) fn draw_sound_popup(&mut self, ctx: &egui::Context) {
+        if !self.sound_open {
+            return;
+        }
         let before = self.player.effects().get();
         let mut s = before.clone();
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            crate::views::page_margin(ui, |ui| {
-                ui.label(RichText::new("Звук").size(30.0).color(theme::text()));
-                ui.label(
-                    RichText::new("Эквалайзер работает на твоём компьютере и меняет только то, как ты слышишь музыку.")
-                        .color(theme::text_weak()),
-                );
-                ui.add_space(14.0);
-                ui.checkbox(&mut s.enabled, "Обработка звука включена");
-                ui.add_space(10.0);
-
+        let response = egui::Window::new("sound-popup")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::RIGHT_BOTTOM, vec2(-16.0, -104.0))
+            .frame(
+                Frame::new()
+                    .fill(theme::card())
+                    .stroke(Stroke::new(1.0, theme::overlay(30)))
+                    .corner_radius(theme::r(16.0) as u8)
+                    .inner_margin(Margin::symmetric(20, 16)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(600.0);
+                // Дорожки и ползунки хорошо видны на тёмной панели.
+                let v = ui.visuals_mut();
+                v.widgets.inactive.bg_fill = theme::overlay(70);
+                v.widgets.hovered.bg_fill = theme::overlay(90);
+                v.widgets.active.bg_fill = theme::accent();
+                v.selection.bg_fill = theme::accent();
+                v.slider_trailing_fill = true;
+                v.handle_shape = egui::style::HandleShape::Circle;
+                v.widgets.inactive.fg_stroke = Stroke::new(1.0, theme::text());
+                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 200.0).max(240.0)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Звук").size(20.0).color(theme::text()));
+                        ui.add_space(12.0);
+                        ui.checkbox(&mut s.enabled, "Обработка включена");
+                    });
+                    ui.label(RichText::new("Меняет только то, как ты слышишь музыку на своём компьютере.").size(12.5).color(theme::text_faint()));
+                    ui.add_space(8.0);
                 ui.label(RichText::new("Пресеты").size(14.0).color(theme::text_weak()));
                 ui.add_space(4.0);
                 let current = preset_name(&s.bands_db);
@@ -100,8 +124,16 @@ impl NotaApp {
                 if widgets::pill(ui, "Сбросить всё", false).clicked() {
                     s = EffectSettings::default();
                 }
+                });
             });
+        let rect = response.map(|r| r.response.rect);
+        let clicked_outside = ctx.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer.interact_pos().is_some_and(|p| !rect.is_some_and(|r| r.contains(p)) && !self.sound_button.contains(p))
         });
+        if clicked_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.sound_open = false;
+        }
         let s = s.clamped();
         if s != before {
             self.player.effects().set(s.clone());

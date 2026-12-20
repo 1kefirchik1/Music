@@ -1,7 +1,9 @@
-//! Картинки профиля: аватар и баннер, обычные и GIF. Декодирование — на отдельном потоке,
-//! кадры сразу уменьшаются до нужного размера, чтобы память не раздувалась.
+//! Картинки профиля: аватар и баннер, обычные и GIF. Декодирование — на отдельном потоке.
+//! GIF не хранится в памяти целиком: кадры читаются потоком по ходу показа и уменьшаются
+//! до нужного размера, поэтому анимация идёт на полной частоте и память не растёт.
 
 use std::io::{BufReader, Read};
+use std::sync::mpsc::{sync_channel, Receiver, TryRecvError};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -37,16 +39,7 @@ impl Kind {
         match self {
             Kind::Avatar => ((256, 256), (192, 192)),
             Kind::Banner => ((960, 240), (640, 160)),
-            Kind::Background => ((1600, 900), (800, 450)),
-        }
-    }
-
-    /// Сколько памяти можно отдать кадрам.
-    fn budget(self) -> usize {
-        match self {
-            Kind::Avatar => 8 << 20,
-            Kind::Banner => 24 << 20,
-            Kind::Background => 40 << 20,
+            Kind::Background => ((1600, 900), (960, 540)),
         }
     }
 }
@@ -58,7 +51,10 @@ pub struct Frame {
 
 pub struct Decoded {
     pub size: [usize; 2],
-    pub frames: Vec<Frame>,
+    /// Первый кадр: им рисуется неподвижная картинка.
+    pub first: Vec<u8>,
+    /// Для GIF с несколькими кадрами: файл и размер кадра, чтобы читать анимацию потоком.
+    pub animation: Option<(PathBuf, (u32, u32))>,
 }
 
 pub fn profile_dir() -> Option<PathBuf> {
@@ -109,99 +105,81 @@ pub fn decode(kind: Kind, path: &Path) -> Result<Decoded, String> {
         .and_then(|mut f| f.read(&mut head))
         .map_err(|e| format!("файл не открылся: {e}"))?;
     if read == 6 && &head[..4] == b"GIF8" {
-        match decode_gif(path, anim, kind.budget()) {
-            Ok(decoded) if decoded.frames.len() > 1 => return Ok(decoded),
-            // GIF из одного кадра — просто картинка.
-            Ok(_) => {}
-            Err(e) => return Err(e),
+        let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let decoder = GifDecoder::new(BufReader::new(file)).map_err(|e| format!("GIF не прочитался: {e}"))?;
+        let mut frames = decoder.into_frames();
+        if let Some(first) = frames.next() {
+            let first = first.map_err(|e| format!("кадр GIF не прочитался: {e}"))?;
+            let first = DynamicImage::ImageRgba8(first.into_buffer());
+            let multi = frames.next().is_some_and(|f| f.is_ok());
+            return Ok(Decoded {
+                size: [anim.0 as usize, anim.1 as usize],
+                first: fit(&first, anim),
+                animation: multi.then(|| (path.to_path_buf(), anim)),
+            });
         }
+        return Err("в GIF нет кадров".into());
     }
     let img = image::open(path).map_err(|e| format!("не получилось прочитать картинку: {e}"))?;
-    Ok(single(&img, still))
+    Ok(Decoded { size: [still.0 as usize, still.1 as usize], first: fit(&img, still), animation: None })
 }
 
 fn fit(img: &DynamicImage, (w, h): (u32, u32)) -> Vec<u8> {
     img.resize_to_fill(w, h, FilterType::Triangle).to_rgba8().into_raw()
 }
 
-fn single(img: &DynamicImage, size: (u32, u32)) -> Decoded {
-    Decoded {
-        size: [size.0 as usize, size.1 as usize],
-        frames: vec![Frame { rgba: fit(img, size), delay: Duration::from_secs(1) }],
-    }
-}
-
-fn decode_gif(path: &Path, size: (u32, u32), budget: usize) -> Result<Decoded, String> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let decoder = GifDecoder::new(BufReader::new(file)).map_err(|e| format!("GIF не прочитался: {e}"))?;
-    let frame_bytes = (size.0 * size.1 * 4) as usize;
-    let max_frames = (budget / frame_bytes).max(2);
-    let mut frames: Vec<Frame> = Vec::new();
-    let mut total = Duration::ZERO;
-    for (n, frame) in decoder.into_frames().enumerate() {
-        // Бесконечно длинные и огромные GIF обрезаем: хватает первых 30 секунд и 2000 кадров.
-        if n >= 2000 || total > Duration::from_secs(30) {
-            break;
+/// Бесконечно читает GIF по кругу и отдаёт кадры; поток сам завершается, когда получатель закрыт.
+fn stream_gif(path: PathBuf, size: (u32, u32)) -> Receiver<Frame> {
+    // Всего два кадра вперёд: этого хватает, а памяти почти не нужно.
+    let (tx, rx) = sync_channel::<Frame>(2);
+    let spawned = std::thread::Builder::new().name("gif-stream".into()).spawn(move || loop {
+        let Ok(file) = std::fs::File::open(&path) else { return };
+        let Ok(decoder) = GifDecoder::new(BufReader::new(file)) else { return };
+        let mut any = false;
+        for frame in decoder.into_frames() {
+            let Ok(frame) = frame else { break };
+            let (num, den) = frame.delay().numer_denom_ms();
+            let mut ms = num / den.max(1);
+            // Как в браузерах: слишком быстрые кадры растягиваются до 100 мс.
+            if ms < 20 {
+                ms = 100;
+            }
+            let img = DynamicImage::ImageRgba8(frame.into_buffer());
+            let frame = Frame { rgba: fit(&img, size), delay: Duration::from_millis(u64::from(ms)) };
+            any = true;
+            if tx.send(frame).is_err() {
+                return;
+            }
         }
-        let frame = frame.map_err(|e| format!("кадр GIF не прочитался: {e}"))?;
-        let (num, den) = frame.delay().numer_denom_ms();
-        let mut ms = num / den.max(1);
-        // Как в браузерах: слишком быстрые кадры растягиваются до 100 мс.
-        if ms < 20 {
-            ms = 100;
+        if !any {
+            return;
         }
-        let delay = Duration::from_millis(u64::from(ms));
-        total += delay;
-        let img = DynamicImage::ImageRgba8(frame.into_buffer());
-        frames.push(Frame { rgba: fit(&img, size), delay });
-        // Кадров стало слишком много: выбрасываем каждый второй, соседним прибавляем время.
-        if frames.len() > max_frames {
-            frames = thin(frames);
-        }
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("поток GIF не запустился: {e}");
     }
-    if frames.is_empty() {
-        return Err("в GIF нет кадров".into());
-    }
-    Ok(Decoded { size: [size.0 as usize, size.1 as usize], frames })
-}
-
-/// Оставляет каждый второй кадр, сохраняя общую длительность.
-fn thin(frames: Vec<Frame>) -> Vec<Frame> {
-    let mut out: Vec<Frame> = Vec::with_capacity(frames.len() / 2 + 1);
-    for (i, mut frame) in frames.into_iter().enumerate() {
-        if i % 2 == 0 {
-            out.push(frame);
-        } else if let Some(last) = out.last_mut() {
-            last.delay += frame.delay;
-            frame.rgba.clear();
-        }
-    }
-    out
+    rx
 }
 
 /// Готовая картинка профиля: неподвижный кадр всегда, живой — когда открыт профиль.
 pub struct Media {
-    frames: Vec<Frame>,
-    animated: bool,
+    animation: Option<(PathBuf, (u32, u32))>,
     size: [usize; 2],
     still: TextureHandle,
     live: Option<TextureHandle>,
-    index: usize,
+    stream: Option<Receiver<Frame>>,
     next_at: Instant,
 }
 
 impl Media {
     pub fn new(ctx: &egui::Context, kind: Kind, decoded: Decoded) -> Self {
-        let image = ColorImage::from_rgba_unmultiplied(decoded.size, &decoded.frames[0].rgba);
+        let image = ColorImage::from_rgba_unmultiplied(decoded.size, &decoded.first);
         let still = ctx.load_texture(format!("profile-{}-still", kind.stem()), image, TextureOptions::LINEAR);
-        let animated = decoded.frames.len() > 1;
-        // Неподвижной картинке кадры в памяти не нужны: она уже в текстуре.
-        let frames = if animated { decoded.frames } else { Vec::new() };
-        Self { frames, animated, size: decoded.size, still, live: None, index: 0, next_at: Instant::now() }
+        Self { animation: decoded.animation, size: decoded.size, still, live: None, stream: None, next_at: Instant::now() }
     }
 
     pub fn animated(&self) -> bool {
-        self.animated
+        self.animation.is_some()
     }
 
     pub fn aspect(&self) -> f32 {
@@ -213,34 +191,45 @@ impl Media {
         self.still.id()
     }
 
-    /// Текстура для страницы профиля. Для GIF переключает кадры по времени и
-    /// просит перерисовать окно к следующему кадру.
+    /// Текстура для страницы профиля. Для GIF берёт следующий кадр у потока, когда подошло его время,
+    /// и просит перерисовать окно к следующему кадру.
     pub fn current(&mut self, ctx: &egui::Context, kind: Kind) -> egui::TextureId {
-        if !self.animated() {
-            return self.still.id();
-        }
+        let Some((path, size)) = &self.animation else { return self.still.id() };
+        let stream = self.stream.get_or_insert_with(|| stream_gif(path.clone(), *size));
         let now = Instant::now();
-        if self.live.is_none() {
-            let image = ColorImage::from_rgba_unmultiplied(self.size, &self.frames[self.index].rgba);
-            self.live = Some(ctx.load_texture(format!("profile-{}-live", kind.stem()), image, TextureOptions::LINEAR));
-            self.next_at = now + self.frames[self.index].delay;
-        } else if now >= self.next_at {
-            // Если окно долго не рисовалось, не догоняем пропущенные кадры.
-            self.index = (self.index + 1) % self.frames.len();
-            let image = ColorImage::from_rgba_unmultiplied(self.size, &self.frames[self.index].rgba);
-            if let Some(live) = &mut self.live {
-                live.set(image, TextureOptions::LINEAR);
+        if self.live.is_none() || now >= self.next_at {
+            match stream.try_recv() {
+                Ok(frame) => {
+                    let image = ColorImage::from_rgba_unmultiplied(self.size, &frame.rgba);
+                    match &mut self.live {
+                        Some(live) => live.set(image, TextureOptions::LINEAR),
+                        None => {
+                            self.live = Some(ctx.load_texture(format!("profile-{}-live", kind.stem()), image, TextureOptions::LINEAR));
+                        }
+                    }
+                    // Время отсчитывается от запланированного момента, а не от «сейчас», чтобы не копились сбои.
+                    let base = if now.saturating_duration_since(self.next_at) > Duration::from_millis(250) { now } else { self.next_at.max(now - Duration::from_millis(20)) };
+                    self.next_at = base + frame.delay;
+                }
+                Err(TryRecvError::Empty) => {
+                    // Поток ещё не успел: заглянем чуть позже.
+                    ctx.request_repaint_after(Duration::from_millis(4));
+                    return self.live.as_ref().map_or(self.still.id(), TextureHandle::id);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.stream = None;
+                    return self.live.as_ref().map_or(self.still.id(), TextureHandle::id);
+                }
             }
-            self.next_at = now + self.frames[self.index].delay;
         }
-        ctx.request_repaint_after(self.next_at.saturating_duration_since(now));
+        ctx.request_repaint_after(self.next_at.saturating_duration_since(Instant::now()));
         self.live.as_ref().map_or(self.still.id(), TextureHandle::id)
     }
 
-    /// Освобождает живую текстуру, когда страница профиля закрыта.
+    /// Останавливает поток и освобождает живую текстуру, когда анимация не нужна.
     pub fn park(&mut self) {
         self.live = None;
-        self.index = 0;
+        self.stream = None;
     }
 }
 
@@ -267,21 +256,13 @@ mod tests {
     }
 
     #[test]
-    fn thinning_keeps_total_time() {
-        let frames: Vec<Frame> =
-            (0..5).map(|_| Frame { rgba: vec![0; 4], delay: Duration::from_millis(40) }).collect();
-        let total: Duration = thin(frames).iter().map(|f| f.delay).sum();
-        assert_eq!(total, Duration::from_millis(200));
-    }
-
-    #[test]
     fn decodes_still_and_gif() {
         let dir = std::env::temp_dir().join(format!("nota-media-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("a.png");
         image::RgbaImage::from_pixel(50, 20, image::Rgba([200, 30, 30, 255])).save(&png).unwrap();
         let d = decode(Kind::Banner, &png).unwrap();
-        assert_eq!((d.size, d.frames.len()), ([960, 240], 1));
+        assert_eq!((d.size, d.animation.is_some()), ([960, 240], false));
 
         let gif = dir.join("a.gif");
         {
@@ -297,7 +278,14 @@ mod tests {
             enc.encode_frames(frames).unwrap();
         }
         let d = decode(Kind::Avatar, &gif).unwrap();
-        assert_eq!((d.size, d.frames.len()), ([192, 192], 6));
+        assert_eq!((d.size, d.animation.is_some()), ([192, 192], true));
+        // Поток отдаёт кадры по кругу, дольше, чем в файле.
+        let (path, size) = d.animation.unwrap();
+        let rx = stream_gif(path, size);
+        for _ in 0..15 {
+            let frame = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(frame.rgba.len(), 192 * 192 * 4);
+        }
         assert!(decode(Kind::Avatar, &dir.join("missing.gif")).is_err());
         std::fs::remove_dir_all(dir).ok();
     }

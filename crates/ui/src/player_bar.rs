@@ -70,6 +70,8 @@ impl NotaApp {
             ui.add_space(11.0);
             let total = 32.0 + 38.0 + 46.0 + 38.0 + 32.0 + 4.0 * 14.0;
             ui.horizontal(|ui| {
+                // Одна высота ряда для всех кнопок, иначе мелкие встают выше крупных.
+                ui.set_min_height(46.0);
                 ui.spacing_mut().item_spacing.x = 14.0;
                 ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
                 let shuffle = widgets::icon_button(ui, 32.0, "Перемешать", state.shuffle, icons::shuffle);
@@ -139,6 +141,11 @@ impl NotaApp {
             let in_queue = matches!(self.view, View::Queue);
             if widgets::icon_button(ui, 38.0, "Очередь", in_queue, icons::queue).clicked() {
                 self.actions.push(Action::Navigate(if in_queue { View::Liked } else { View::Queue }));
+            }
+            let eq = widgets::icon_button(ui, 38.0, "Эквалайзер и звук", self.sound_open, icons::equalizer);
+            self.sound_button = eq.rect;
+            if eq.clicked() {
+                self.sound_open = !self.sound_open;
             }
             let event = widgets::bar(ui, 104.0, state.volume, None);
             if let Some(volume) = event.dragging.or(event.released) {

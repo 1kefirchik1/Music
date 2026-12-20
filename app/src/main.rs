@@ -68,6 +68,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     let settings = Settings::load();
+    ym_ui::appicon::load_saved();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("nota-net")
@@ -102,6 +103,7 @@ fn main() -> anyhow::Result<()> {
             .with_app_id("nota")
             .with_inner_size([width, height])
             .with_min_inner_size([860.0, 560.0])
+            .with_decorations(false)
             .with_icon(icon),
         ..Default::default()
     };

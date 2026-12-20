@@ -274,15 +274,34 @@ pub fn solid_bg() -> Color32 {
     p().bg
 }
 
-/// Цвета своей темы: фон и акцент, по три байта.
+/// Цвета своей темы, по три байта. Панели и текст можно не задавать: тогда они подбираются сами.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CustomTheme {
     pub bg: [u8; 3],
     pub accent: [u8; 3],
+    pub panel: Option<[u8; 3]>,
+    pub text: Option<[u8; 3]>,
 }
 
 impl CustomTheme {
-    pub const DEFAULT: CustomTheme = CustomTheme { bg: [0x14, 0x16, 0x1C], accent: [0xFF, 0x6F, 0xB5] };
+    pub const DEFAULT: CustomTheme = CustomTheme { bg: [0x14, 0x16, 0x1C], accent: [0xFF, 0x6F, 0xB5], panel: None, text: None };
+}
+
+/// Готовые сочетания: название, фон, акцент.
+pub const COMBOS: [(&str, [u8; 3], [u8; 3]); 8] = [
+    ("Вишня", [0x14, 0x16, 0x1C], [0xFF, 0x6F, 0xB5]),
+    ("Мята", [0x0F, 0x1A, 0x1A], [0x4E, 0xE3, 0xB5]),
+    ("Закат", [0x1E, 0x14, 0x18], [0xFF, 0x9A, 0x4D]),
+    ("Лаванда", [0x18, 0x15, 0x26], [0xB7, 0x9B, 0xFF]),
+    ("Лёд", [0x0C, 0x16, 0x22], [0x5A, 0xC8, 0xFF]),
+    ("Лимон", [0x16, 0x16, 0x10], [0xE6, 0xF2, 0x4B]),
+    ("Сахар", [0xF6, 0xEF, 0xF2], [0xD6, 0x33, 0x84]),
+    ("Бумага", [0xF2, 0xF0, 0xE8], [0x2F, 0x4B, 0xD8]),
+];
+
+/// Светлый ли цвет (для подписи на нём).
+pub fn is_light_rgb(c: [u8; 3]) -> bool {
+    luma(Color32::from_rgb(c[0], c[1], c[2])) > 140.0
 }
 
 fn luma(c: Color32) -> f32 {
@@ -303,15 +322,22 @@ fn derive(theme: CustomTheme) -> Palette {
     if (luma(accent) - luma(bg)).abs() < 60.0 {
         accent = mix(accent, text, 0.45);
     }
+    let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+    let text = theme.text.map_or(text, rgb);
+    let panel = theme.panel.map(rgb);
     Palette {
         light,
         floating: false,
         round: 1.2,
         canvas: bg,
         bg,
-        sidebar: if light { mix(bg, black, 0.05) } else { mix(bg, black, 0.35) },
-        bar: mix(bg, text, 0.04),
-        card: if light { Color32::WHITE } else { mix(bg, text, 0.07) },
+        sidebar: panel.unwrap_or(if light { mix(bg, black, 0.05) } else { mix(bg, black, 0.35) }),
+        bar: panel.map_or(mix(bg, text, 0.04), |p| mix(p, text, 0.03)),
+        card: match panel {
+            Some(p) => mix(p, text, 0.06),
+            None if light => Color32::WHITE,
+            None => mix(bg, text, 0.07),
+        },
         hover: mix(bg, text, 0.11),
         selected: mix(bg, accent, 0.28),
         accent,
@@ -446,6 +472,10 @@ pub fn apply(ctx: &egui::Context) {
 fn visuals() -> egui::Visuals {
     let p = p();
     let mut v = if p.light { egui::Visuals::light() } else { egui::Visuals::dark() };
+    // Чёткий текст: без дробных сдвигов букв и чуть плотнее заливка на тёмном фоне.
+    v.text_options.subpixel_binning = false;
+    v.text_options.color_transfer_function =
+        if p.light { egui::epaint::FontColorTransferFunction::Off } else { egui::epaint::FontColorTransferFunction::Gamma(0.62) };
     v.panel_fill = bg();
     v.window_fill = p.card;
     v.window_stroke = Stroke::new(1.0, overlay(18));
@@ -523,14 +553,18 @@ mod tests {
 
     #[test]
     fn custom_theme_is_derived_from_two_colors() {
-        let dark = derive(CustomTheme { bg: [0x10, 0x20, 0x30], accent: [0xFF, 0x00, 0x80] });
+        let dark = derive(CustomTheme { bg: [0x10, 0x20, 0x30], accent: [0xFF, 0x00, 0x80], panel: None, text: None });
         assert!(!dark.light);
         assert_eq!(dark.bg, Color32::from_rgb(0x10, 0x20, 0x30));
-        let light = derive(CustomTheme { bg: [0xF0, 0xF0, 0xE8], accent: [0x20, 0x30, 0xC0] });
+        let light = derive(CustomTheme { bg: [0xF0, 0xF0, 0xE8], accent: [0x20, 0x30, 0xC0], panel: None, text: None });
         assert!(light.light && luma(light.text) < 80.0);
         // Акцент, слишком похожий на фон, сдвигается, чтобы быть видимым.
-        let same = derive(CustomTheme { bg: [0x20, 0x20, 0x20], accent: [0x22, 0x22, 0x22] });
+        let same = derive(CustomTheme { bg: [0x20, 0x20, 0x20], accent: [0x22, 0x22, 0x22], panel: None, text: None });
         assert!((luma(same.accent) - luma(same.bg)).abs() >= 60.0);
+        // Свои панели и текст перекрывают подобранные.
+        let own = derive(CustomTheme { panel: Some([1, 2, 3]), text: Some([200, 100, 50]), ..CustomTheme::DEFAULT });
+        assert_eq!(own.sidebar, Color32::from_rgb(1, 2, 3));
+        assert_eq!(own.text, Color32::from_rgb(200, 100, 50));
     }
 
     #[test]

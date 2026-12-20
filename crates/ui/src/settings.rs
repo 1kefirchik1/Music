@@ -20,15 +20,15 @@ pub struct Settings {
     /// Цвета своей темы (стиль `custom`): фон и акцент.
     pub custom_bg: [u8; 3],
     pub custom_accent: [u8; 3],
+    /// Свои цвета панелей и текста; `None` — подобрать самим.
+    pub custom_panel: Option<[u8; 3]>,
+    pub custom_text: Option<[u8; 3]>,
     /// Подкрашивать акцент под обложку играющего трека.
     pub cover_accent: bool,
     /// Смайлик рядом с ником (пусто — без него).
     pub badge: String,
     /// Глобальные сочетания клавиш (Ctrl+Alt+пробел и стрелки).
     pub hotkeys: bool,
-    /// Показывать трек в статусе Discord и идентификатор приложения Discord.
-    pub discord: bool,
-    pub discord_app_id: String,
     /// Настройки «Моей волны»: настроение, новизна, язык.
     pub wave: [String; 3],
     /// Имена файлов аватарки и баннера в папке `profile`.
@@ -83,11 +83,11 @@ impl Default for Settings {
             style: "sun".into(),
             custom_bg: [0x14, 0x16, 0x1C],
             custom_accent: [0xFF, 0x6F, 0xB5],
+            custom_panel: None,
+            custom_text: None,
             cover_accent: false,
             badge: String::new(),
             hotkeys: true,
-            discord: false,
-            discord_app_id: String::new(),
             wave: ["all".into(), "default".into(), "any".into()],
             avatar: None,
             banner: None,
@@ -101,6 +101,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Цвета своей темы одним значением.
+    pub fn custom_theme(&self) -> crate::theme::CustomTheme {
+        crate::theme::CustomTheme { bg: self.custom_bg, accent: self.custom_accent, panel: self.custom_panel, text: self.custom_text }
+    }
+
     /// Папка программы: `%APPDATA%\Nota` в Windows.
     pub fn data_dir() -> Option<PathBuf> {
         let base = if cfg!(windows) {
@@ -149,7 +154,6 @@ impl Settings {
         }
         self.sound = SoundSettings::from(EffectSettings::from(&self.sound));
         self.badge = self.badge.trim().chars().take(4).collect();
-        self.discord_app_id = self.discord_app_id.chars().filter(char::is_ascii_digit).take(24).collect();
         self.window = self
             .window
             .filter(|[w, h]| w.is_finite() && h.is_finite() && *w >= 400.0 && *h >= 300.0 && *w <= 10_000.0 && *h <= 10_000.0);

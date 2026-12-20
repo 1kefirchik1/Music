@@ -99,7 +99,9 @@ fn menu_row(
         ui.painter().rect_filled(rect, theme::r(9.0), theme::overlay(14));
     }
     icon(ui.painter(), pos2(rect.left() + 20.0, rect.center().y), 17.0, color);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(14.5), color);
+    // Справа оставляем место под галочку, а длинный текст обрезаем многоточием.
+    let room = rect.width() - 40.0 - if checked.is_some() { 36.0 } else { 12.0 };
+    let galley = crate::list::fit(ui.painter(), label, FontId::proportional(14.5), color, room);
     ui.painter().galley(pos2(rect.left() + 40.0, rect.center().y - galley.size().y / 2.0), galley, color);
     if let Some(on) = checked {
         let boxr = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(16.0, 16.0));
@@ -116,7 +118,7 @@ fn menu_row(
 
 fn logo(ui: &mut Ui, side: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-    let id = ui.scope_id().with("nota-logo-texture");
+    let id = ui.scope_id().with(("nota-logo-texture", crate::appicon::generation()));
     let texture = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
         let image = egui::ColorImage::from_rgba_unmultiplied([128, 128], &crate::logo_rgba(128));
         let handle = ui.ctx().load_texture("nota-logo", image, egui::TextureOptions::LINEAR);
@@ -295,6 +297,7 @@ impl NotaApp {
 
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.add_space(6.0);
+        let header = ui.cursor().min;
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             logo(ui, 34.0);
@@ -315,15 +318,18 @@ impl NotaApp {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));
             }
         });
+        // Пустое место рядом с логотипом тоже тянет окно.
+        let maximized = ui.ctx().input(|i| i.viewport().maximized == Some(true));
+        let header = Rect::from_min_size(header, vec2(ui.available_width(), 34.0));
+        self.window_drag(ui, header, maximized);
         ui.add_space(18.0);
         ui.spacing_mut().item_spacing.y = 3.0;
 
-        let (is_search, is_wave, is_liked, is_lists, is_queue) = (
+        let (is_search, is_wave, is_liked, is_lists) = (
             matches!(self.view, View::Search),
             matches!(self.view, View::Wave),
             matches!(self.view, View::Liked),
             matches!(self.view, View::Playlists | View::Playlist(_)),
-            matches!(self.view, View::Queue),
         );
         if nav_item(ui, is_search, "Поиск", icons::search).clicked() {
             self.actions.push(Action::Navigate(View::Search));
@@ -337,14 +343,8 @@ impl NotaApp {
         if nav_item(ui, is_lists, "Плейлисты", icons::playlists).clicked() {
             self.actions.push(Action::Navigate(View::Playlists));
         }
-        if nav_item(ui, is_queue, "Очередь", icons::queue).clicked() {
-            self.actions.push(Action::Navigate(View::Queue));
-        }
         if nav_item(ui, matches!(self.view, View::Transfer), "Перенос", icons::refresh).clicked() {
             self.actions.push(Action::Navigate(View::Transfer));
-        }
-        if nav_item(ui, matches!(self.view, View::Sound), "Звук", |p, c, s, col| icons::volume(p, c, s, col, 1.0)).clicked() {
-            self.actions.push(Action::Navigate(View::Sound));
         }
 
         // Нижняя часть: строка аккаунта, по нажатию открывается меню.
@@ -435,7 +435,7 @@ impl NotaApp {
                         }
                         if self.has_tray() {
                             let on = self.settings.close_to_tray;
-                            if menu_row(ui, "Закрытие окна — в трей", icons::settings, theme::text(), Some(on)).clicked() {
+                            if menu_row(ui, "Закрывать в трей", icons::settings, theme::text(), Some(on)).clicked() {
                                 self.actions.push(Action::SetCloseToTray(!on));
                             }
                         }
@@ -473,7 +473,6 @@ impl NotaApp {
             View::Profile => self.view_profile(ui),
             View::Now => self.view_now(ui),
             View::Transfer => self.view_transfer(ui),
-            View::Sound => self.view_sound(ui),
             View::Playlist(info) => {
                 let subtitle = tracks_word_opt(info.track_count as usize);
                 self.view_tracks(ui, &info.title, subtitle, None, ListKey::Playlist(info.owner, info.kind));

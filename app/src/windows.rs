@@ -18,10 +18,9 @@ use windows_sys::Win32::System::Threading::{
     CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
 };
 use ym_player::{Command, PlayerHandle, PlayerState, Status};
-use ym_ui::discord::{Activity, Presence};
 use ym_ui::{PlatformHooks, SystemOptions, WindowCommand, APP_NAME};
 
-use crate::system_win::{open_discord, Hotkeys};
+use crate::system_win::Hotkeys;
 
 const MUTEX_NAME: &str = "Local\\Nota.SingleInstance";
 const SHOW_EVENT_NAME: &str = "Local\\Nota.ShowWindow";
@@ -80,9 +79,6 @@ pub struct WindowsHooks {
     window_tx: Sender<WindowCommand>,
     ctx: egui::Context,
     hotkeys: Option<Hotkeys>,
-    presence: Option<(String, Presence)>,
-    /// Что уже отправлено в Discord: трек и играет ли он.
-    sent_presence: Option<(String, bool)>,
 }
 
 impl WindowsHooks {
@@ -108,8 +104,6 @@ impl WindowsHooks {
             window_tx,
             ctx: window_ctx,
             hotkeys: None,
-            presence: None,
-            sent_presence: None,
         }
     }
 }
@@ -214,20 +208,6 @@ impl PlatformHooks for WindowsHooks {
         } else if !options.hotkeys {
             self.hotkeys = None;
         }
-        match &options.discord_app_id {
-            Some(id) if self.presence.as_ref().map(|p| &p.0) != Some(id) => {
-                self.presence = Some((id.clone(), Presence::spawn(id.clone(), open_discord)));
-                self.sent_presence = None;
-                let state = self.player.state();
-                self.player_changed(&state);
-            }
-            None => {
-                if let Some((_, presence)) = self.presence.take() {
-                    presence.set(None);
-                }
-            }
-            _ => {}
-        }
     }
 
     fn has_tray(&self) -> bool {
@@ -236,6 +216,12 @@ impl PlatformHooks for WindowsHooks {
 
     fn poll(&mut self) -> Vec<WindowCommand> {
         self.commands.try_iter().collect()
+    }
+
+    fn set_icon(&mut self, rgba: Vec<u8>, size: u32) {
+        if let (Some(tray), Ok(icon)) = (&self.tray, Icon::from_rgba(rgba, size, size)) {
+            let _ = tray.set_icon(Some(icon));
+        }
     }
 
     fn can_pick_image(&self) -> bool {
@@ -274,21 +260,6 @@ impl PlatformHooks for WindowsHooks {
     }
 
     fn player_changed(&mut self, state: &PlayerState) {
-        if let Some((_, presence)) = &self.presence {
-            let playing = state.status == Status::Playing;
-            let key = state.track.as_ref().map(|t| (t.id.clone(), playing));
-            if key != self.sent_presence {
-                self.sent_presence = key;
-                presence.set(match &state.track {
-                    Some(track) if playing => Some(Activity {
-                        title: track.title.clone(),
-                        artist: track.artist_line(),
-                        started_at: Some(ym_ui::discord::now_secs().saturating_sub(state.position.as_secs())),
-                    }),
-                    _ => None,
-                });
-            }
-        }
         if let Some(tray) = &self.tray {
             let tip = match &state.track {
                 Some(track) if state.status != Status::Stopped => {

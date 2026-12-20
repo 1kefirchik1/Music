@@ -330,6 +330,18 @@ pub fn search(p: &Painter, c: Pos2, s: f32, col: Color32) {
     line(p, c, s, &[(0.3, 0.3), (0.85, 0.85)], w * 1.1, col);
 }
 
+/// Эквалайзер: три ползунка.
+pub fn equalizer(p: &Painter, c: Pos2, s: f32, col: Color32) {
+    if custom(p, c, s, col, "equalizer") {
+        return;
+    }
+    let w = (s * 0.1).max(1.4);
+    for (x, knob) in [(-0.6, 0.3), (0.0, -0.35), (0.6, 0.15)] {
+        line(p, c, s, &[(x, -0.85), (x, 0.85)], w, col);
+        p.circle_filled(at(c, s, x, knob), s * 0.17, col);
+    }
+}
+
 pub fn queue(p: &Painter, c: Pos2, s: f32, col: Color32) {
     if custom(p, c, s, col, "queue") {
         return;

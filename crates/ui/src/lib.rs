@@ -1,9 +1,10 @@
 //! Окно приложения на egui: вход, поиск, списки треков, плеер.
 
 mod app;
+pub mod appicon;
 mod badges;
+mod chrome;
 mod covers;
-pub mod discord;
 mod fonts;
 mod hooks;
 mod icon_assets;
@@ -74,13 +75,9 @@ impl Observer for RepaintObserver {
     }
 }
 
-/// Значок приложения (рисунок лежит в logo.png). Размер — сторона в пикселях.
+/// Значок приложения нужной стороны в RGBA: стандартный или выбранный пользователем.
 pub fn logo_rgba(size: u32) -> Vec<u8> {
-    static LOGO: &[u8] = include_bytes!("../logo.png");
-    match image::load_from_memory(LOGO) {
-        Ok(img) => img.resize_exact(size, size, image::imageops::FilterType::Lanczos3).to_rgba8().into_raw(),
-        Err(_) => vec![0u8; (size * size * 4) as usize],
-    }
+    appicon::rgba(size)
 }
 
 #[cfg(test)]

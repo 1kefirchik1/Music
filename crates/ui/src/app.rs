@@ -65,7 +65,6 @@ pub(crate) enum View {
     Profile,
     Now,
     Transfer,
-    Sound,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -135,6 +134,8 @@ pub(crate) enum Msg {
     Update { manual: bool, result: Result<Option<crate::update::UpdateInfo>, String> },
     WaveFound(Result<Vec<Track>, Failure>),
     Picked(Kind, Option<std::path::PathBuf>),
+    IconPicked(Option<std::path::PathBuf>),
+    IconChanged(Result<(), String>),
     TransferPicked(Option<std::path::PathBuf>),
     TransferText { name: String, result: Result<String, String> },
     Transfer(crate::transfer::TransferMsg),
@@ -168,6 +169,8 @@ pub(crate) enum Action {
     /// Волна, похожая на выбранный трек.
     WaveFromTrack(Box<Track>),
     WaveSetting(usize, &'static str),
+    WaveShake,
+    WaveReset,
     SetStyle(Style),
     PickImage(Kind),
     ClearImage(Kind),
@@ -209,6 +212,9 @@ pub struct NotaApp {
     pub(crate) account_menu: bool,
     /// Плейлист, удаление которого ждёт подтверждения.
     pub(crate) confirm_delete: Option<PlaylistInfo>,
+    /// Открыта ли панель эквалайзера над плеером и где лежит её кнопка.
+    pub(crate) sound_open: bool,
+    pub(crate) sound_button: egui::Rect,
     pub(crate) update_dialog: crate::update::UpdateDialog,
     pub(crate) update_progress: Arc<crate::update::Progress>,
     pub(crate) wallpaper_key: (bool, u8),
@@ -245,7 +251,7 @@ impl NotaApp {
     pub fn new(cc: &eframe::CreationContext<'_>, services: Services) -> Self {
         let ctx = cc.egui_ctx.clone();
         crate::fonts::install(&ctx);
-        theme::set_custom(theme::CustomTheme { bg: services.settings.custom_bg, accent: services.settings.custom_accent });
+        theme::set_custom(services.settings.custom_theme());
         theme::set_style(&ctx, Style::from_id(&services.settings.style));
         let Services { runtime, http, session, api, player, hooks, settings } = services;
         let (tx, rx) = mpsc::channel();
@@ -270,6 +276,8 @@ impl NotaApp {
             icons_found: 0,
             account_menu: false,
             confirm_delete: None,
+            sound_open: false,
+            sound_button: egui::Rect::NOTHING,
             update_dialog: crate::update::UpdateDialog::Hidden,
             update_progress: Arc::default(),
             wallpaper_key: (false, 255),
@@ -313,14 +321,18 @@ impl NotaApp {
         app
     }
 
-    /// Передаёт системе настройки клавиш и Discord.
+    /// Передаёт системе настройки клавиш.
     pub(crate) fn apply_system(&mut self) {
-        let app_id = self.settings.discord_app_id.trim().to_owned();
-        let options = crate::SystemOptions {
-            hotkeys: self.settings.hotkeys,
-            discord_app_id: (self.settings.discord && !app_id.is_empty()).then_some(app_id),
-        };
+        let options = crate::SystemOptions { hotkeys: self.settings.hotkeys };
         self.hooks.configure(&options);
+    }
+
+    /// Показывает текущий значок в окне, на панели задач и в трее.
+    pub(crate) fn apply_app_icon(&mut self) {
+        let icon = egui::IconData { rgba: crate::appicon::rgba(64), width: 64, height: 64 };
+        self.ctx.send_viewport_cmd(ViewportCommand::Icon(Some(Arc::new(icon))));
+        self.hooks.set_icon(crate::appicon::rgba(32), 32);
+        self.ctx.request_repaint();
     }
 
     pub(crate) fn settings_dirty(&mut self) {
@@ -517,7 +529,7 @@ impl NotaApp {
                 }
             }
             View::Search => self.search.focus = true,
-            View::Queue | View::Wave | View::Profile | View::Now | View::Transfer | View::Sound => {}
+            View::Queue | View::Wave | View::Profile | View::Now | View::Transfer => {}
             other => {
                 if let Some(key) = Self::list_key(&other) {
                     if matches!(self.lists.get(&key), None | Some(Loadable::Idle | Loadable::Failed(_))) {
@@ -533,7 +545,7 @@ impl NotaApp {
             View::Liked => self.load_liked(),
             View::Playlists => self.load_playlists(),
             View::Search => self.run_search(),
-            View::Queue | View::Wave | View::Profile | View::Now | View::Transfer | View::Sound => {}
+            View::Queue | View::Wave | View::Profile | View::Now | View::Transfer => {}
             other => {
                 if let Some(key) = Self::list_key(&other) {
                     self.load_tracks(key);
@@ -698,6 +710,19 @@ impl NotaApp {
             Msg::WaveFound(result) => self.on_wave_found(result),
             Msg::Update { manual, result } => self.on_update(manual, result),
             Msg::UpdateDownloaded(result) => self.on_update_downloaded(result),
+            Msg::IconPicked(path) => {
+                if let Some(path) = path {
+                    let em = self.emitter();
+                    std::thread::spawn(move || em.send(Msg::IconChanged(crate::appicon::import(&path))));
+                }
+            }
+            Msg::IconChanged(result) => match result {
+                Ok(()) => {
+                    self.apply_app_icon();
+                    self.toast("Значок приложения заменён", false);
+                }
+                Err(text) => self.toast(format!("Не удалось сменить значок: {text}"), true),
+            },
             Msg::Picked(kind, path) => {
                 if let Some(path) = path {
                     self.import_media(kind, path);
@@ -785,6 +810,8 @@ impl NotaApp {
             Action::WaveStart => self.wave_start(),
             Action::WaveFromTrack(track) => self.wave_start_track(&track),
             Action::WaveSetting(index, value) => self.wave_set(index, value),
+            Action::WaveShake => self.wave_shake(),
+            Action::WaveReset => self.wave_reset(),
             Action::SetStyle(style) => {
                 theme::set_style(&self.ctx, style);
                 self.settings.style = style.id().to_owned();
@@ -1009,9 +1036,12 @@ impl eframe::App for NotaApp {
             Screen::Main => self.draw_main(ui),
         }
         self.draw_confirm_delete(&ctx);
+        self.draw_sound_popup(&ctx);
         self.draw_update_dialog(&ctx);
         self.draw_toast(ui);
         self.paint_drop_hint(&ctx);
+        self.window_chrome(&ctx);
+        self.window_edges(&ctx);
         self.run_actions();
 
         // Поиск запускается, когда пользователь на секунду перестал печатать.

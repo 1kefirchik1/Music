@@ -261,6 +261,8 @@ impl NotaApp {
                 ui.add_space(24.0);
                 self.integrations_section(ui);
                 ui.add_space(24.0);
+                self.app_icon_section(ui);
+                ui.add_space(24.0);
                 self.style_section(ui);
                 ui.add_space(24.0);
                 self.background_section(ui);
@@ -442,7 +444,7 @@ impl NotaApp {
 
     /// Смайлик рядом с ником: показывается в меню слева и на этой странице.
     fn badge_section(&mut self, ui: &mut Ui) {
-        use crate::badges::{ANIME, OSHI, SYMBOLS};
+        use crate::badges::{ANIME, SYMBOLS};
         ui.label(RichText::new("Смайлик рядом с ником").size(20.0).color(theme::text()));
         ui.add_space(8.0);
         let none = self.settings.badge.is_empty();
@@ -475,12 +477,9 @@ impl NotaApp {
             });
         };
         let current = self.settings.badge.clone();
-        ui.label(RichText::new("Звёздное дитя (3 сезона)").size(14.0).color(theme::text_weak()));
-        ui.add_space(4.0);
-        grid(ui, &OSHI, &current);
-        ui.add_space(6.0);
-        egui::CollapsingHeader::new(RichText::new(format!("Другие аниме ({})", ANIME.len())).size(15.0).color(theme::text()))
+        egui::CollapsingHeader::new(RichText::new(format!("Аниме ({})", ANIME.len())).size(15.0).color(theme::text()))
             .id_salt("badges-anime")
+            .default_open(true)
             .show(ui, |ui| grid(ui, &ANIME, &current));
         egui::CollapsingHeader::new(RichText::new(format!("Знаки и символы ({})", SYMBOLS.len())).size(15.0).color(theme::text()))
             .id_salt("badges-symbols")
@@ -491,9 +490,45 @@ impl NotaApp {
         }
     }
 
-    /// Клавиши и статус в Discord: всё выключается галочками.
+    /// Свой значок приложения.
+    fn app_icon_section(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Значок приложения").size(20.0).color(theme::text()));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+            let id = ui.scope_id().with(("app-icon-preview", crate::appicon::generation()));
+            let texture = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).unwrap_or_else(|| {
+                let image = egui::ColorImage::from_rgba_unmultiplied([128, 128], &crate::logo_rgba(128));
+                let handle = ui.ctx().load_texture("app-icon-preview", image, egui::TextureOptions::LINEAR);
+                ui.ctx().data_mut(|d| d.insert_temp(id, handle.clone()));
+                handle
+            });
+            ui.painter().image(texture.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            ui.add_space(8.0);
+            if widgets::pill(ui, "Выбрать картинку…", true).clicked() {
+                if self.hooks.can_pick_image() {
+                    let em = self.emitter();
+                    self.hooks.pick_image(Box::new(move |path| em.send(Msg::IconPicked(path))));
+                } else {
+                    self.toast("Выбор файла доступен только в Windows-версии", false);
+                }
+            }
+            if crate::appicon::is_custom() && widgets::pill(ui, "Вернуть стандартный", false).clicked() {
+                crate::appicon::reset();
+                self.apply_app_icon();
+            }
+        });
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Любое фото или рисунок: из центра вырежется квадрат со скруглёнными углами. Меняется значок окна, панели задач, трея и боковой панели. Файл nota.exe и ярлыки на рабочем столе остаются с обычным значком.")
+                .size(12.5)
+                .color(theme::text_faint()),
+        );
+    }
+
+    /// Глобальные клавиши: выключаются галочкой.
     fn integrations_section(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Клавиши и Discord").size(20.0).color(theme::text()));
+        ui.label(RichText::new("Глобальные клавиши").size(20.0).color(theme::text()));
         ui.add_space(8.0);
         let mut changed = false;
         let mut hotkeys = self.settings.hotkeys;
@@ -506,30 +541,66 @@ impl NotaApp {
                 .size(12.5)
                 .color(theme::text_faint()),
         );
-        ui.add_space(10.0);
-        let mut discord = self.settings.discord;
-        if ui.checkbox(&mut discord, "Показывать в Discord, что я слушаю").changed() {
-            self.settings.discord = discord;
-            changed = true;
+        if changed {
+            self.apply_system();
+            self.settings_dirty();
         }
+    }
+
+    /// Свои цвета: готовые сочетания и четыре цвета вручную.
+    fn custom_editor(&mut self, ui: &mut Ui) {
+        let before = self.settings.custom_theme();
+        ui.label(RichText::new("Готовые сочетания").size(14.0).color(theme::text_weak()));
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("ID приложения Discord").color(theme::text_weak()));
-            let edit = egui::TextEdit::singleline(&mut self.settings.discord_app_id)
-                .desired_width(220.0)
-                .hint_text("цифры");
-            if ui.add(edit).lost_focus() {
-                changed = true;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for (name, bg, accent) in theme::COMBOS {
+                let (rect, response) = ui.allocate_exact_size(vec2(112.0, 34.0), Sense::click());
+                let picked = self.settings.custom_bg == bg && self.settings.custom_accent == accent;
+                let stroke = if picked { Stroke::new(1.5, theme::accent()) } else { Stroke::new(1.0, theme::overlay(24)) };
+                let c = |v: [u8; 3]| Color32::from_rgb(v[0], v[1], v[2]);
+                ui.painter().rect_filled(rect, theme::r(17.0), c(bg));
+                ui.painter().rect_stroke(rect, theme::r(17.0), stroke, egui::StrokeKind::Inside);
+                ui.painter().circle_filled(pos2(rect.left() + 18.0, rect.center().y), 7.0, c(accent));
+                let text_color = if theme::is_light_rgb(bg) { Color32::from_rgb(0x1B, 0x1B, 0x22) } else { Color32::from_rgb(0xF2, 0xF2, 0xF6) };
+                ui.painter().text(pos2(rect.left() + 34.0, rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(14.0), text_color);
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.settings.custom_bg = bg;
+                    self.settings.custom_accent = accent;
+                }
             }
         });
-        ui.label(
-            RichText::new("Создай приложение на discord.com/developers, назови его «Нота» (это название увидят друзья) и скопируй Application ID. Статус виден только пока Discord запущен.")
-                .size(12.5)
-                .color(theme::text_faint()),
-        );
-        if changed {
-            self.settings.discord_app_id.retain(|c| c.is_ascii_digit());
-            self.apply_system();
+        ui.add_space(10.0);
+        ui.label(RichText::new("Свои цвета").size(14.0).color(theme::text_weak()));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 8.0);
+            ui.label(RichText::new("Фон").color(theme::text_weak()));
+            ui.color_edit_button_srgb(&mut self.settings.custom_bg);
+            ui.label(RichText::new("Акцент").color(theme::text_weak()));
+            ui.color_edit_button_srgb(&mut self.settings.custom_accent);
+        });
+        ui.add_space(4.0);
+        for (label, slot) in [("Свой цвет панелей", 0), ("Свой цвет текста", 1)] {
+            let fallback = if slot == 0 { self.settings.custom_bg } else { [0xF2, 0xF2, 0xF6] };
+            let value = if slot == 0 { &mut self.settings.custom_panel } else { &mut self.settings.custom_text };
+            ui.horizontal(|ui| {
+                let mut on = value.is_some();
+                if ui.checkbox(&mut on, label).changed() {
+                    *value = on.then_some(fallback);
+                }
+                if let Some(color) = value.as_mut() {
+                    ui.color_edit_button_srgb(color);
+                }
+            });
+        }
+        ui.label(RichText::new("Если панели или текст не заданы, они подбираются сами из фона и акцента.").size(12.5).color(theme::text_faint()));
+        ui.add_space(8.0);
+        let after = self.settings.custom_theme();
+        if after != before {
+            if theme::set_custom(after) {
+                theme::apply(ui.ctx());
+            }
             self.settings_dirty();
         }
     }
@@ -561,25 +632,7 @@ impl NotaApp {
         }
         ui.add_space(8.0);
         if current == Style::Custom {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Фон").color(theme::text_weak()));
-                let mut bg = self.settings.custom_bg;
-                let a = ui.color_edit_button_srgb(&mut bg).changed();
-                ui.add_space(14.0);
-                ui.label(RichText::new("Акцент").color(theme::text_weak()));
-                let mut accent = self.settings.custom_accent;
-                let b = ui.color_edit_button_srgb(&mut accent).changed();
-                if a || b {
-                    self.settings.custom_bg = bg;
-                    self.settings.custom_accent = accent;
-                    if theme::set_custom(theme::CustomTheme { bg, accent }) {
-                        theme::apply(ui.ctx());
-                    }
-                    self.settings_dirty();
-                }
-            });
-            ui.label(RichText::new("Остальные цвета (панели, текст, кнопки) подбираются сами из этих двух.").size(12.5).color(theme::text_faint()));
-            ui.add_space(8.0);
+            self.custom_editor(ui);
         }
         let mut cover = self.settings.cover_accent;
         if ui.checkbox(&mut cover, "Цвет акцента под обложку играющего трека").changed() {

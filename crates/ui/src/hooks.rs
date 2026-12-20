@@ -15,16 +15,14 @@ pub enum WindowCommand {
     Quit,
 }
 
-/// Настройки, которые нужно передать системе: сочетания клавиш и Discord.
+/// Настройки, которые нужно передать системе: глобальные сочетания клавиш.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SystemOptions {
     pub hotkeys: bool,
-    /// Идентификатор приложения Discord; `None` — статус выключен.
-    pub discord_app_id: Option<String>,
 }
 
 pub trait PlatformHooks {
-    /// Включает или выключает глобальные клавиши и статус Discord.
+    /// Включает или выключает глобальные клавиши.
     fn configure(&mut self, _options: &SystemOptions) {}
 
     /// Есть ли значок в трее. Без него окно нельзя прятать.
@@ -34,6 +32,9 @@ pub trait PlatformHooks {
 
     /// Сменился трек или состояние воспроизведения. Вызывается на потоке окна.
     fn player_changed(&mut self, _state: &PlayerState) {}
+
+    /// Сменился значок приложения: обновить его в трее. Сторона квадрата — `size` пикселей.
+    fn set_icon(&mut self, _rgba: Vec<u8>, _size: u32) {}
 
     /// Умеет ли система показать окно выбора картинки.
     fn can_pick_image(&self) -> bool {

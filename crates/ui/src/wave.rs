@@ -48,6 +48,8 @@ pub(crate) struct WaveState {
     pub label: Option<String>,
     /// Пояснение, если радио работает в запасном режиме.
     pub note: Option<String>,
+    /// Прокрутка колеса параметров, пикселей от верха списка.
+    wheel: f32,
     /// Поиск трека для волны.
     pub query: String,
     pub found: Vec<ym_api::Track>,
@@ -115,6 +117,25 @@ impl NotaApp {
             let after = self.wave.current.clone();
             self.wave_fetch(Fetch::Reset, after, true);
         }
+    }
+
+    /// «Встряхнуть»: подобрать будущие треки заново (или просто включить волну).
+    pub(crate) fn wave_shake(&mut self) {
+        if !self.wave.active {
+            self.wave_start();
+        } else if !self.wave.fetching {
+            let after = self.wave.current.clone();
+            self.wave_fetch(Fetch::Reset, after, true);
+        }
+    }
+
+    /// «Назад к привычному»: все параметры по умолчанию, одним запросом.
+    pub(crate) fn wave_reset(&mut self) {
+        let s = &mut self.wave.settings;
+        (s.mood, s.diversity, s.language) = ("all".to_owned(), "default".to_owned(), "any".to_owned());
+        self.settings.wave = [s.mood.clone(), s.diversity.clone(), s.language.clone()];
+        self.settings_dirty();
+        self.wave_shake();
     }
 
     /// Просит у сервиса порцию треков. `save_settings` — сначала отправить настройки станции.
@@ -295,21 +316,36 @@ impl NotaApp {
             crate::views::page_margin(ui, |ui| {
                 ui.add_space(4.0);
 
-                if active && (self.state.track.is_some() || starting) {
-                    self.wave_hero(ui, starting);
-                } else {
-                    self.wave_card(ui, active, playing, starting);
+                let hero = active && (self.state.track.is_some() || starting);
+                let height = if hero { 480.0 } else { 380.0 };
+                let avail = ui.available_width();
+                // В широком окне параметры крутятся колесом слева, в узком — идут чипами под карточкой.
+                let wide = avail >= 760.0;
+                let (row, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
+                let hero_rect = if wide { Rect::from_min_max(pos2(row.left() + 300.0, row.top()), row.max) } else { row };
+                if wide {
+                    let wheel = Rect::from_min_max(row.min, pos2(row.left() + 280.0, row.bottom()));
+                    self.wave_wheel(ui, wheel);
                 }
-                ui.add_space(20.0);
-                self.wave_chips(ui, "Настроение", 0, &MOODS);
-                self.wave_chips(ui, "Новизна", 1, &DIVERSITY);
-                self.wave_chips(ui, "Язык", 2, &LANGUAGES);
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new("Настройки применяются сразу: следующие треки подберутся заново.")
-                        .size(12.5)
-                        .color(theme::text_faint()),
-                );
+                ui.scope_builder(egui::UiBuilder::new().max_rect(hero_rect), |ui| {
+                    if hero {
+                        self.wave_hero(ui, starting);
+                    } else {
+                        self.wave_card(ui, active, playing, starting);
+                    }
+                });
+                if !wide {
+                    ui.add_space(20.0);
+                    self.wave_chips(ui, "Настроение", 0, &MOODS);
+                    self.wave_chips(ui, "Новизна", 1, &DIVERSITY);
+                    self.wave_chips(ui, "Язык", 2, &LANGUAGES);
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new("Настройки применяются сразу: следующие треки подберутся заново.")
+                            .size(12.5)
+                            .color(theme::text_faint()),
+                    );
+                }
                 self.wave_by_track(ui);
                 ui.add_space(24.0);
             });
@@ -378,6 +414,106 @@ impl NotaApp {
         }
         if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !starting {
             self.actions.push(if active { Action::Toggle } else { Action::WaveStart });
+        }
+    }
+
+    /// Колесо параметров: крутится колесом мыши или перетаскиванием, края плавно гаснут.
+    fn wave_wheel(&mut self, ui: &mut Ui, rect: Rect) {
+        const STEP: f32 = 82.0;
+        enum Kind {
+            Shake,
+            Reset,
+            Set(usize, &'static str),
+        }
+        let s = self.wave.settings.clone();
+        let mut items: Vec<(Kind, &str, &str, bool)> = vec![(Kind::Shake, "", "Встряхнуть Мою волну", false)];
+        for (value, label) in MOODS {
+            items.push((Kind::Set(0, value), "Настроение", label, s.mood == value));
+        }
+        for (value, label) in DIVERSITY {
+            items.push((Kind::Set(1, value), "Новизна", label, s.diversity == value));
+        }
+        for (value, label) in LANGUAGES {
+            items.push((Kind::Set(2, value), "Язык", label, s.language == value));
+        }
+        items.push((Kind::Reset, "", "Назад к привычному", false));
+
+        const PAD: f32 = 36.0;
+        let total = items.len() as f32 * STEP + 2.0 * PAD;
+        let max_scroll = (total - rect.height()).max(0.0);
+        let response = ui.interact(rect, ui.scope_id().with("wave-wheel"), Sense::click_and_drag());
+        if response.hovered() {
+            let delta = ui.input(|i| i.smooth_scroll_delta.y);
+            if delta != 0.0 {
+                self.wave.wheel -= delta;
+                // Колесо забирает прокрутку себе, страница под ним стоит.
+                ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
+            }
+        }
+        if response.dragged() {
+            self.wave.wheel -= response.drag_delta().y;
+        }
+        self.wave.wheel = self.wave.wheel.clamp(0.0, max_scroll);
+
+        let painter = ui.painter_at(rect);
+        let time = ui.input(|i| i.time) as f32;
+        let pointer = response.hover_pos();
+        let mut clicked = None;
+        for (i, (_, caption, label, selected)) in items.iter().enumerate() {
+            let top = rect.top() + PAD + i as f32 * STEP - self.wave.wheel;
+            let row = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), STEP));
+            if row.bottom() < rect.top() || row.top() > rect.bottom() {
+                continue;
+            }
+            // Чем ближе к краю, тем бледнее.
+            let edge = (row.center().y - rect.top()).min(rect.bottom() - row.center().y);
+            let fade = (edge / 70.0).clamp(0.12, 1.0);
+            let hovered = pointer.is_some_and(|p| row.contains(p));
+            let seed = label.bytes().fold(11u32, |h, b| h.wrapping_mul(33).wrapping_add(u32::from(b)));
+            let hue = (seed % 360) as f32 / 360.0;
+            let center = pos2(row.left() + 40.0, row.center().y);
+            let lively = if *selected || hovered { 1.0 } else { 0.55 };
+            let color = hue_color(hue, (255.0 * fade * lively) as u8);
+            // Абстрактное «пятно» с медленно плывущими краями; у каждого параметра своя форма.
+            let phase = (seed % 97) as f32;
+            let points: Vec<egui::Pos2> = (0..28)
+                .map(|k| {
+                    let a = k as f32 / 28.0 * std::f32::consts::TAU;
+                    let wobble = 1.0 + 0.11 * (a * 3.0 + phase + time * 0.6).sin() + 0.05 * (a * 5.0 + phase * 0.7).cos();
+                    center + vec2(a.cos(), a.sin()) * 27.0 * wobble
+                })
+                .collect();
+            painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+            if *selected {
+                painter.circle_stroke(center, 33.0, Stroke::new(2.0, theme::accent().gamma_multiply(fade)));
+            }
+            let x = row.left() + 86.0;
+            let width = row.right() - x - 6.0;
+            let main = if *selected { theme::accent() } else if hovered { theme::text() } else { theme::text_weak() };
+            if caption.is_empty() {
+                let galley = crate::list::fit(&painter, label, FontId::proportional(16.0), main.gamma_multiply(fade), width);
+                painter.galley(pos2(x, row.center().y - galley.size().y / 2.0), galley, main);
+            } else {
+                let small = crate::list::fit(&painter, caption, FontId::proportional(12.5), theme::text_faint().gamma_multiply(fade), width);
+                let big = crate::list::fit(&painter, label, FontId::proportional(17.0), main.gamma_multiply(fade), width);
+                let total_h = small.size().y + big.size().y + 2.0;
+                let y = row.center().y - total_h / 2.0;
+                painter.galley(pos2(x, y), small.clone(), main);
+                painter.galley(pos2(x, y + small.size().y + 2.0), big, main);
+            }
+            if hovered && response.clicked() {
+                clicked = Some(i);
+            }
+        }
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if let Some(i) = clicked {
+            match items[i].0 {
+                Kind::Shake => self.actions.push(Action::WaveShake),
+                Kind::Reset => self.actions.push(Action::WaveReset),
+                Kind::Set(index, value) => self.actions.push(Action::WaveSetting(index, value)),
+            }
         }
     }
 
