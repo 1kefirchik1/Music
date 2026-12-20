@@ -269,9 +269,12 @@ impl NotaApp {
         let floating = p.floating;
         // В «плавающем» стиле панели — скруглённые плитки с зазорами на тёмном холсте.
         let gap: i8 = if floating { 10 } else { 0 };
-        let tile = |ui: &mut Ui, fill: Color32, inset: f32, add: &mut dyn FnMut(&mut Ui)| {
+        let tile = |ui: &mut Ui, fill: Color32, inset: f32, fade: Option<(Color32, Side)>, add: &mut dyn FnMut(&mut Ui)| {
             let rect = ui.max_rect();
             ui.painter().rect_filled(rect, theme::r(18.0) * f32::from(u8::from(floating)), fill);
+            if let Some((color, side)) = fade {
+                fade_edge(ui, color, side);
+            }
             ui.scope_builder(UiBuilder::new().max_rect(rect.shrink(inset)), |ui| add(ui));
         };
         egui::Panel::bottom("player")
@@ -279,7 +282,12 @@ impl NotaApp {
             .resizable(false)
             .show_separator_line(false)
             .frame(Frame::new().fill(theme::canvas_or_clear()).inner_margin(Margin { left: gap, right: gap, top: 0, bottom: gap }))
-            .show(ui, |ui| tile(ui, theme::bar(), 0.0, &mut |ui| self.player_bar(ui)));
+            .show(ui, |ui| {
+                // Со своим фоном панели одного цвета, а край размыт градиентом: без резкой полоски.
+                let blend = theme::wallpaper_on() && !floating;
+                let fill = if blend { theme::bg() } else { theme::bar() };
+                tile(ui, fill, 0.0, blend.then(|| (theme::p().bar, Side::Top)), &mut |ui| self.player_bar(ui))
+            });
         egui::Panel::left("sidebar")
             .exact_size(236.0 + f32::from(gap))
             .resizable(false)
@@ -289,10 +297,14 @@ impl NotaApp {
                     .fill(theme::canvas_or_clear())
                     .inner_margin(Margin { left: gap, right: 0, top: gap, bottom: gap }),
             )
-            .show(ui, |ui| tile(ui, theme::sidebar(), 14.0, &mut |ui| self.sidebar(ui)));
+            .show(ui, |ui| {
+                let blend = theme::wallpaper_on() && !floating;
+                let fill = if blend { theme::bg() } else { theme::sidebar() };
+                tile(ui, fill, 14.0, blend.then(|| (theme::p().sidebar, Side::Right)), &mut |ui| self.sidebar(ui))
+            });
         egui::CentralPanel::default()
             .frame(Frame::new().fill(theme::canvas_or_clear()).inner_margin(Margin::same(gap)))
-            .show(ui, |ui| tile(ui, theme::bg(), 0.0, &mut |ui| self.content(ui)));
+            .show(ui, |ui| tile(ui, theme::bg(), 0.0, None, &mut |ui| self.content(ui)));
     }
 
     fn sidebar(&mut self, ui: &mut Ui) {
@@ -390,8 +402,10 @@ impl NotaApp {
                 }
             }
             let text_w = rect.width() - 52.0 - 34.0;
-            let shown = if self.settings.badge.is_empty() { account.login.clone() } else { format!("{} {}", account.login, self.settings.badge) };
-            let name = crate::list::fit(ui.painter(), &shown, FontId::proportional(14.5), theme::text(), text_w);
+            let badge = self.settings.badge.as_str();
+            let picture = !badge.is_empty() && crate::badges::has_image(ui.ctx(), badge);
+            let shown = if badge.is_empty() || picture { account.login.clone() } else { format!("{} {badge}", account.login) };
+            let name = crate::list::fit(ui.painter(), &shown, FontId::proportional(14.5), theme::text(), if picture { text_w - 24.0 } else { text_w });
             let (plus, color) = if account.has_plus {
                 ("Подписка Плюс", theme::accent())
             } else {
@@ -401,6 +415,9 @@ impl NotaApp {
             let x = rect.left() + 52.0;
             let top = rect.center().y - (name.size().y + sub.size().y + 2.0) / 2.0;
             let name_h = name.size().y;
+            if picture {
+                crate::badges::paint(ui.ctx(), ui.painter(), badge, pos2(x + name.size().x + 14.0, top + name_h / 2.0), 18.0);
+            }
             ui.painter().galley(pos2(x, top), name, theme::text());
             ui.painter().galley(pos2(x, top + name_h + 2.0), sub, color);
             icons::more(ui.painter(), pos2(rect.right() - 18.0, rect.center().y), 18.0, theme::text_weak());
@@ -907,4 +924,33 @@ mod tests {
         assert_eq!(encode_query("a b"), "a%20b");
         assert_eq!(encode_query("Ёж"), "%D0%81%D0%B6");
     }
+}
+
+/// С какой стороны панели цвет гаснет до прозрачного.
+#[derive(Clone, Copy)]
+enum Side {
+    Top,
+    Right,
+}
+
+/// Кладёт под панель плавный градиент: у дальнего края цвет панели, к соседней панели он гаснет.
+fn fade_edge(ui: &mut Ui, color: Color32, side: Side) {
+    let rect = ui.max_rect();
+    let alpha = 150;
+    let solid = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
+    let clear = Color32::TRANSPARENT;
+    let mut mesh = egui::Mesh::default();
+    let (a, b, c, d) = (rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom());
+    let colors = match side {
+        // Сайдбар: слева цвет, справа прозрачно.
+        Side::Right => [solid, clear, clear, solid],
+        // Плеер: снизу цвет, сверху прозрачно.
+        Side::Top => [clear, clear, solid, solid],
+    };
+    for (p, col) in [a, b, c, d].into_iter().zip(colors) {
+        mesh.colored_vertex(p, col);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
 }

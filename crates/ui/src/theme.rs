@@ -200,6 +200,11 @@ pub fn set_wallpaper(on: bool, opacity: f32) -> bool {
     wallpaper_changed || glass_changed
 }
 
+/// Включён ли свой фон.
+pub fn wallpaper_on() -> bool {
+    WALLPAPER.load(Ordering::Relaxed)
+}
+
 fn glass(c: Color32, extra: u8) -> Color32 {
     if !WALLPAPER.load(Ordering::Relaxed) {
         return c;
@@ -298,6 +303,89 @@ pub const COMBOS: [(&str, [u8; 3], [u8; 3]); 8] = [
     ("Сахар", [0xF6, 0xEF, 0xF2], [0xD6, 0x33, 0x84]),
     ("Бумага", [0xF2, 0xF0, 0xE8], [0x2F, 0x4B, 0xD8]),
 ];
+
+/// Названия вариантов, которые получаются при «скрещивании» двух цветов.
+pub const CROSS_NAMES: [&str; 4] = ["Тёмная", "Контраст", "Наоборот", "Светлая"];
+
+/// Цвет из оттенка, насыщенности и яркости прямо в sRGB (как в обычных палитрах).
+fn tone(h: f32, s: f32, v: f32) -> [u8; 3] {
+    let (s, v) = (s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+    let h = h.rem_euclid(1.0) * 6.0;
+    let (i, f) = (h.floor(), h - h.floor());
+    let (p, q, t) = (v * (1.0 - s), v * (1.0 - s * f), v * (1.0 - s * (1.0 - f)));
+    let (r, g, b) = match i as u32 % 6 {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    [(r * 255.0).round() as u8, (g * 255.0).round() as u8, (b * 255.0).round() as u8]
+}
+
+/// Оттенок, насыщенность и яркость sRGB-цвета.
+fn hsv(c: [u8; 3]) -> (f32, f32, f32) {
+    let [r, g, b] = c.map(|x| f32::from(x) / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    let h = if d == 0.0 {
+        0.0
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    } / 6.0;
+    (h, if max == 0.0 { 0.0 } else { d / max }, max)
+}
+
+/// Сдвигает акцент от фона по яркости, пока разница не станет заметной.
+fn contrast(accent: [u8; 3], bg: [u8; 3]) -> [u8; 3] {
+    let l = |c: [u8; 3]| luma(Color32::from_rgb(c[0], c[1], c[2]));
+    let toward = if l(bg) < 128.0 { 255.0 } else { 0.0 };
+    let mut out = accent;
+    for _ in 0..12 {
+        if (l(out) - l(bg)).abs() >= 90.0 {
+            break;
+        }
+        out = out.map(|x| (f32::from(x) + (toward - f32::from(x)) * 0.12).round() as u8);
+    }
+    out
+}
+
+/// Среднее двух оттенков по короткой дуге круга.
+fn mix_hue(a: f32, b: f32) -> f32 {
+    let mut d = b - a;
+    if d > 0.5 {
+        d -= 1.0;
+    } else if d < -0.5 {
+        d += 1.0;
+    }
+    (a + d / 2.0).rem_euclid(1.0)
+}
+
+/// Из двух выбранных цветов собирает четыре готовые темы: фон и акцент.
+/// Акцент всегда яркий и насыщенный, фон — глубокий тон с оттенком выбранных цветов.
+pub fn cross(a: [u8; 3], b: [u8; 3]) -> [([u8; 3], [u8; 3]); 4] {
+    let ((ha, sa, va), (hb, sb, vb)) = (hsv(a), hsv(b));
+    let mid = mix_hue(ha, hb);
+    let sat = |s: f32| (s * 0.65).clamp(0.22, 0.6);
+    let lift = |h: f32, s: f32, v: f32| tone(h, s.max(0.5), v.max(0.92));
+    let sm = (sat(sa) + sat(sb)) / 2.0;
+    // Более яркий и насыщенный из двух цветов уходит в акцент общей темы.
+    let (vh, vs, _) = if sa * va >= sb * vb { (ha, sa, va) } else { (hb, sb, vb) };
+    let dark = tone(mid, sm, 0.13);
+    let light = tone(mid, sm * 0.25, 0.96);
+    let (bg_a, bg_b) = (tone(ha, sat(sa), 0.12), tone(hb, sat(sb), 0.12));
+    [
+        (dark, contrast(lift(vh, vs, 1.0), dark)),
+        (bg_a, contrast(lift(hb, sb, vb), bg_a)),
+        (bg_b, contrast(lift(ha, sa, va), bg_b)),
+        (light, contrast(tone(vh, vs.max(0.65), 0.55), light)),
+    ]
+}
 
 /// Светлый ли цвет (для подписи на нём).
 pub fn is_light_rgb(c: [u8; 3]) -> bool {
@@ -541,6 +629,16 @@ pub fn tracks_word(n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cross_keeps_contrast() {
+        for (a, b) in [([255, 0, 0], [0, 0, 255]), ([255, 255, 255], [0, 0, 0]), ([10, 200, 90], [10, 200, 90]), ([128, 128, 128], [255, 200, 0])] {
+            for (bg, accent) in cross(a, b) {
+                let l = |c: [u8; 3]| luma(Color32::from_rgb(c[0], c[1], c[2]));
+                assert!((l(bg) - l(accent)).abs() > 60.0, "{a:?} {b:?} -> {bg:?} {accent:?}");
+            }
+        }
+    }
 
     #[test]
     fn style_ids_roundtrip_and_unknown_falls_back() {

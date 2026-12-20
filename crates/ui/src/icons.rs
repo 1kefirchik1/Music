@@ -84,7 +84,11 @@ pub fn load_set(ctx: &egui::Context, style_id: &str) -> (Vec<TextureHandle>, usi
             image = crate::icon_assets::bytes(set, name).and_then(decode_icon);
         }
         if let Some(image) = image {
-            let handle = ctx.load_texture(format!("icon-{style_id}-{name}"), image, TextureOptions::LINEAR);
+            let handle = ctx.load_texture(
+                format!("icon-{style_id}-{name}"),
+                image,
+                TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear)),
+            );
             map.insert(name, handle.id());
             handles.push(handle);
         }

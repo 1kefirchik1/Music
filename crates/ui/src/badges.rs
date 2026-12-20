@@ -1,5 +1,6 @@
-//! Смайлики рядом с ником. Это обычные значки Юникода, подобранные по духу аниме:
-//! чужие рисунки, персонажи и логотипы здесь не используются.
+//! Смайлики рядом с ником. Это обычные эмодзи Юникода, подобранные по духу аниме:
+//! чужие рисунки, персонажи и логотипы здесь не используются. Картинки берутся из атласа
+//! `assets/badges.png` (Noto Color Emoji, лицензии OFL и Apache-2.0), его делает `tools/make_badges.py`.
 
 pub const ANIME: [(&str, &str); 97] = [
     ("⭐", "Звёздное дитя · сезон 1"),
@@ -156,6 +157,67 @@ pub const SYMBOLS: [(&str, &str); 53] = [
     ("📜", "Символ"),
     ("✏", "Символ"),
 ];
+
+// ---- цветные картинки смайликов: один атлас, 10 столбцов по 64 пикселя ----
+
+use std::sync::{Arc, OnceLock};
+
+use eframe::egui::{self, pos2, vec2, ColorImage, Painter, Pos2, Rect, TextureHandle, TextureOptions};
+
+const COLS: usize = 10;
+const CELL: usize = 64;
+const ATLAS: &[u8] = include_bytes!("../assets/badges.png");
+
+struct Atlas {
+    texture: TextureHandle,
+    size: [usize; 2],
+    present: Vec<bool>,
+}
+
+static LOADED: OnceLock<Option<Arc<Atlas>>> = OnceLock::new();
+
+fn atlas(ctx: &egui::Context) -> Option<&'static Arc<Atlas>> {
+    LOADED
+        .get_or_init(|| {
+            let img = image::load_from_memory(ATLAS).ok()?.to_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            let mut present = Vec::new();
+            for index in 0..(size[0] / CELL) * (size[1] / CELL) {
+                let (x0, y0) = ((index % COLS) * CELL, (index / COLS) * CELL);
+                present.push((0..CELL).any(|y| (0..CELL).any(|x| img.get_pixel((x0 + x) as u32, (y0 + y) as u32)[3] > 0)));
+            }
+            let image = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+            let options = TextureOptions::LINEAR.with_mipmap_mode(Some(egui::TextureFilter::Linear));
+            Some(Arc::new(Atlas { texture: ctx.load_texture("badge-atlas", image, options), size, present }))
+        })
+        .as_ref()
+}
+
+fn index_of(badge: &str) -> Option<usize> {
+    ANIME.iter().chain(SYMBOLS.iter()).position(|(b, _)| *b == badge)
+}
+
+/// Есть ли у смайлика цветная картинка (иначе он рисуется текстом).
+pub fn has_image(ctx: &egui::Context, badge: &str) -> bool {
+    let (Some(atlas), Some(index)) = (atlas(ctx), index_of(badge)) else { return false };
+    atlas.present.get(index).copied().unwrap_or(false)
+}
+
+/// Рисует цветной смайлик квадратом со стороной `size` вокруг `center`. `false` — картинки нет.
+pub fn paint(ctx: &egui::Context, painter: &Painter, badge: &str, center: Pos2, size: f32) -> bool {
+    if !has_image(ctx, badge) {
+        return false;
+    }
+    let (Some(atlas), Some(index)) = (atlas(ctx), index_of(badge)) else { return false };
+    let (col, row) = (index % COLS, index / COLS);
+    let (w, h) = (atlas.size[0] as f32, atlas.size[1] as f32);
+    let uv = Rect::from_min_max(
+        pos2((col * CELL) as f32 / w, (row * CELL) as f32 / h),
+        pos2(((col + 1) * CELL) as f32 / w, ((row + 1) * CELL) as f32 / h),
+    );
+    painter.image(atlas.texture.id(), Rect::from_center_size(center, vec2(size, size)), uv, egui::Color32::WHITE);
+    true
+}
 
 #[cfg(test)]
 mod tests {

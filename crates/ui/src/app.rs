@@ -982,7 +982,13 @@ impl NotaApp {
             self.navigate(View::Search, false);
             self.search.focus = true;
         }
-        if ctx.egui_wants_keyboard_input() || !matches!(self.screen, Screen::Main) {
+        // Фокус остаётся на кнопке после клика и мешал бы пробелу: оставляем его только полям ввода.
+        if !ctx.text_edit_focused() {
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+        }
+        if ctx.text_edit_focused() || !matches!(self.screen, Screen::Main) {
             return;
         }
         let (space, left, right, ctrl) = ctx.input(|i| {

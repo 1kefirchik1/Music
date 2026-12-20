@@ -23,6 +23,10 @@ pub struct Settings {
     /// Свои цвета панелей и текста; `None` — подобрать самим.
     pub custom_panel: Option<[u8; 3]>,
     pub custom_text: Option<[u8; 3]>,
+    /// Два цвета палитры и номер выбранного варианта скрещивания.
+    pub mix_a: [u8; 3],
+    pub mix_b: [u8; 3],
+    pub mix_mode: u8,
     /// Подкрашивать акцент под обложку играющего трека.
     pub cover_accent: bool,
     /// Смайлик рядом с ником (пусто — без него).
@@ -85,6 +89,9 @@ impl Default for Settings {
             custom_accent: [0xFF, 0x6F, 0xB5],
             custom_panel: None,
             custom_text: None,
+            mix_a: [0xFF, 0x6F, 0xB5],
+            mix_b: [0x4E, 0xE3, 0xB5],
+            mix_mode: 0,
             cover_accent: false,
             badge: String::new(),
             hotkeys: true,

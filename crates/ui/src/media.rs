@@ -39,7 +39,7 @@ impl Kind {
         match self {
             Kind::Avatar => ((256, 256), (192, 192)),
             Kind::Banner => ((960, 240), (640, 160)),
-            Kind::Background => ((1600, 900), (960, 540)),
+            Kind::Background => ((1920, 1080), (1280, 720)),
         }
     }
 }

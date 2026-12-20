@@ -22,8 +22,6 @@ pub(crate) enum Fetch {
     First,
     /// Подгрузка в конец очереди.
     More,
-    /// Настройки изменились: будущие треки заменяются новыми.
-    Reset,
 }
 
 #[derive(Default)]
@@ -113,19 +111,26 @@ impl NotaApp {
         *slot = value.to_owned();
         self.settings.wave = [s.mood.clone(), s.diversity.clone(), s.language.clone()];
         self.settings_dirty();
-        if self.wave.active && !self.wave.fetching {
-            let after = self.wave.current.clone();
-            self.wave_fetch(Fetch::Reset, after, true);
+        if self.wave.active {
+            self.wave_restart();
+            let label = MOODS.iter().chain(&DIVERSITY).chain(&LANGUAGES).find(|(v, _)| *v == value).map_or(value, |(_, l)| *l);
+            self.toast(format!("Волна перестроена: {label}"), false);
         }
+    }
+
+    /// Запускает ту же станцию заново с текущими параметрами: очередь заменяется, играет новый трек.
+    fn wave_restart(&mut self) {
+        let (station, label) = (self.wave.station.clone(), self.wave.label.clone());
+        self.wave_begin(station, label);
     }
 
     /// «Встряхнуть»: подобрать будущие треки заново (или просто включить волну).
     pub(crate) fn wave_shake(&mut self) {
-        if !self.wave.active {
+        if self.wave.active {
+            self.wave_restart();
+            self.toast("Волна встряхнута: подбираем новые треки", false);
+        } else {
             self.wave_start();
-        } else if !self.wave.fetching {
-            let after = self.wave.current.clone();
-            self.wave_fetch(Fetch::Reset, after, true);
         }
     }
 
@@ -135,7 +140,12 @@ impl NotaApp {
         (s.mood, s.diversity, s.language) = ("all".to_owned(), "default".to_owned(), "any".to_owned());
         self.settings.wave = [s.mood.clone(), s.diversity.clone(), s.language.clone()];
         self.settings_dirty();
-        self.wave_shake();
+        if self.wave.active {
+            self.wave_restart();
+            self.toast("Волна вернулась к привычному", false);
+        } else {
+            self.wave_start();
+        }
     }
 
     /// Просит у сервиса порцию треков. `save_settings` — сначала отправить настройки станции.
@@ -219,15 +229,6 @@ impl NotaApp {
                 self.player.send(Command::PlayTracks { tracks: fresh, start: 0 });
             }
             Fetch::More => {
-                for track in fresh {
-                    self.player.send(Command::AddLast(Box::new(track)));
-                }
-            }
-            Fetch::Reset => {
-                let from = self.state.queue_position + 1;
-                for index in (from..self.state.queue.len()).rev() {
-                    self.player.send(Command::Remove(index));
-                }
                 for track in fresh {
                     self.player.send(Command::AddLast(Box::new(track)));
                 }
@@ -360,13 +361,20 @@ impl NotaApp {
         let time = ui.input(|i| i.time) as f32;
         ui.ctx().request_repaint_after(Duration::from_millis(50));
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, theme::r(26.0), egui::Color32::from_rgb(6, 6, 8));
         let hue = egui::ecolor::Hsva::from(theme::accent()).h;
         let drift = |k: f32| vec2((time * 0.3 + k).sin() * 40.0, (time * 0.23 + k * 2.0).cos() * 26.0);
         let c = rect.center();
-        glow(&painter, c + vec2(width * 0.2, -90.0) + drift(0.0), height * 0.9, hue_color(hue, 190));
-        glow(&painter, c + vec2(-width * 0.05, 120.0) + drift(2.0), height * 0.7, hue_color(hue - 0.07, 150));
-        glow(&painter, c + vec2(-width * 0.28, -60.0) + drift(4.0), height * 0.6, hue_color(hue + 0.62, 150));
+        glow_card(
+            &painter,
+            rect,
+            theme::r(26.0),
+            egui::Color32::from_rgb(6, 6, 8),
+            &[
+                (c + vec2(width * 0.2, -90.0) + drift(0.0), height * 0.9, hue_color(hue, 190)),
+                (c + vec2(-width * 0.05, 120.0) + drift(2.0), height * 0.7, hue_color(hue - 0.07, 150)),
+                (c + vec2(-width * 0.28, -60.0) + drift(4.0), height * 0.6, hue_color(hue + 0.62, 150)),
+            ],
+        );
 
         painter.circle_filled(pos2(rect.left() + 34.0, rect.top() + 34.0), 4.0, theme::accent());
         painter.text(
@@ -378,7 +386,15 @@ impl NotaApp {
         );
 
         let white = egui::Color32::WHITE;
-        let galley = painter.layout_no_wrap("МОЯ ВОЛНА".to_owned(), FontId::proportional(84.0), white);
+        // Заголовок подгоняется под ширину карточки, чтобы не упираться в края.
+        let mut size = 84.0;
+        let galley = loop {
+            let galley = painter.layout_no_wrap("МОЯ ВОЛНА".to_owned(), FontId::proportional(size), white);
+            if galley.size().x <= width - 56.0 || size <= 30.0 {
+                break galley;
+            }
+            size -= 4.0;
+        };
         let at = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 138.0 - galley.size().y / 2.0);
         for d in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 0.0)] {
             painter.galley(at + d, galley.clone(), white);
@@ -476,14 +492,14 @@ impl NotaApp {
             let color = hue_color(hue, (255.0 * fade * lively) as u8);
             // Абстрактное «пятно» с медленно плывущими краями; у каждого параметра своя форма.
             let phase = (seed % 97) as f32;
-            let points: Vec<egui::Pos2> = (0..28)
+            let points: Vec<egui::Pos2> = (0..44)
                 .map(|k| {
-                    let a = k as f32 / 28.0 * std::f32::consts::TAU;
+                    let a = k as f32 / 44.0 * std::f32::consts::TAU;
                     let wobble = 1.0 + 0.11 * (a * 3.0 + phase + time * 0.6).sin() + 0.05 * (a * 5.0 + phase * 0.7).cos();
                     center + vec2(a.cos(), a.sin()) * 27.0 * wobble
                 })
                 .collect();
-            painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+            fill_blob(&painter, center, &points, color);
             if *selected {
                 painter.circle_stroke(center, 33.0, Stroke::new(2.0, theme::accent().gamma_multiply(fade)));
             }
@@ -501,7 +517,8 @@ impl NotaApp {
                 painter.galley(pos2(x, y), small.clone(), main);
                 painter.galley(pos2(x, y + small.size().y + 2.0), big, main);
             }
-            if hovered && response.clicked() {
+            let at = response.interact_pointer_pos().or(pointer);
+            if response.clicked() && at.is_some_and(|p| row.contains(p)) {
                 clicked = Some(i);
             }
         }
@@ -538,17 +555,96 @@ impl NotaApp {
 
 // ---- вид «как у больших плееров»: чёрный фон, мягкие пятна цвета, крупное имя исполнителя ----
 
-fn glow(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: egui::Color32) {
+/// Скруглённая карточка с мягкими цветными пятнами. Цвет считается в каждой вершине сетки,
+/// которая повторяет скруглённый прямоугольник, поэтому пятна не вылезают за углы.
+fn glow_card(painter: &egui::Painter, rect: Rect, radius: f32, base: egui::Color32, blobs: &[(egui::Pos2, f32, egui::Color32)]) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+    let radius = radius.min(rect.width().min(rect.height()) / 2.0);
+    // Контур: дуги в углах и прямые стороны с частыми точками, чтобы цвет вдоль края не терялся.
+    let mut edge: Vec<egui::Pos2> = Vec::new();
+    let arcs = [
+        (pos2(rect.right() - radius, rect.top() + radius), 1.5 * PI),
+        (pos2(rect.right() - radius, rect.bottom() - radius), 0.0),
+        (pos2(rect.left() + radius, rect.bottom() - radius), FRAC_PI_2),
+        (pos2(rect.left() + radius, rect.top() + radius), PI),
+    ];
+    for (center, start) in arcs {
+        for k in 0..=12 {
+            let a = start + FRAC_PI_2 * k as f32 / 12.0;
+            edge.push(center + vec2(a.cos(), a.sin()) * radius);
+        }
+    }
+    let mut dense: Vec<egui::Pos2> = Vec::new();
+    for (index, &from) in edge.iter().enumerate() {
+        let to = edge[(index + 1) % edge.len()];
+        let steps = ((to - from).length() / 14.0).ceil().max(1.0) as u32;
+        for k in 0..steps {
+            dense.push(from.lerp(to, k as f32 / steps as f32));
+        }
+    }
+    let sample = |p: egui::Pos2| {
+        let mut c = [f32::from(base.r()), f32::from(base.g()), f32::from(base.b())];
+        for (center, reach, color) in blobs {
+            let f = (1.0 - p.distance(*center) / reach).max(0.0);
+            let [r, g, b, a] = color.to_srgba_unmultiplied();
+            let a = f32::from(a) / 255.0 * f;
+            c[0] += (f32::from(r) - c[0]) * a;
+            c[1] += (f32::from(g) - c[1]) * a;
+            c[2] += (f32::from(b) - c[2]) * a;
+        }
+        egui::Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8)
+    };
+    const RINGS: usize = 10;
+    let middle = rect.center();
+    let n = dense.len();
+    let mut mesh = egui::Mesh::default();
+    // Внешнее кольцо толщиной в пиксель с нулевой прозрачностью сглаживает край.
+    for &p in &dense {
+        let out = p + (p - middle).normalized() * 1.0;
+        mesh.colored_vertex(out, egui::Color32::TRANSPARENT);
+    }
+    for ring in 0..RINGS {
+        let t = ring as f32 / RINGS as f32;
+        for &p in &dense {
+            let at = p.lerp(middle, t);
+            mesh.colored_vertex(at, sample(at));
+        }
+    }
+    let hub = (n * (RINGS + 1)) as u32;
+    mesh.colored_vertex(middle, sample(middle));
+    for ring in 0..=RINGS {
+        for i in 0..n {
+            let a = (ring * n + i) as u32;
+            let b = (ring * n + (i + 1) % n) as u32;
+            if ring < RINGS {
+                let c = ((ring + 1) * n + i) as u32;
+                let d = ((ring + 1) * n + (i + 1) % n) as u32;
+                mesh.add_triangle(a, b, c);
+                mesh.add_triangle(b, d, c);
+            } else {
+                mesh.add_triangle(a, b, hub);
+            }
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Заливает пятно веером от центра: форма может быть вогнутой, а край сглаживается прозрачным ободком.
+fn fill_blob(painter: &egui::Painter, center: egui::Pos2, points: &[egui::Pos2], color: egui::Color32) {
+    let n = points.len() as u32;
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(center, color);
-    let edge = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
-    const N: u32 = 56;
-    for i in 0..=N {
-        let a = i as f32 / N as f32 * std::f32::consts::TAU;
-        mesh.colored_vertex(center + vec2(a.cos(), a.sin()) * radius, edge);
+    for &p in points {
+        mesh.colored_vertex(p, color);
     }
-    for i in 0..N {
-        mesh.add_triangle(0, 1 + i, 2 + i);
+    for &p in points {
+        mesh.colored_vertex(p + (p - center).normalized(), egui::Color32::TRANSPARENT);
+    }
+    for i in 0..n {
+        let (a, b) = (1 + i, 1 + (i + 1) % n);
+        mesh.add_triangle(0, a, b);
+        mesh.add_triangle(a, b, 1 + n + i);
+        mesh.add_triangle(b, 1 + n + i, 1 + n + (i + 1) % n);
     }
     painter.add(Shape::mesh(mesh));
 }
@@ -573,13 +669,20 @@ impl NotaApp {
         let hue = (seed % 360) as f32 / 360.0;
         let painter = ui.painter_at(rect);
         let radius = theme::r(26.0);
-        painter.rect_filled(rect, radius, egui::Color32::from_rgb(6, 6, 8));
         // Пятна цвета медленно плывут, пока музыка играет.
         let drift = |k: f32| vec2((time * 0.3 + k).sin() * 40.0, (time * 0.23 + k * 2.0).cos() * 26.0);
         let c = rect.center();
-        glow(&painter, c + vec2(0.0, -70.0) + drift(0.0), height * 0.62, hue_color(hue, 235));
-        glow(&painter, c + vec2(-width * 0.12, -20.0) + drift(2.0), height * 0.46, hue_color(hue + 0.52, 200));
-        glow(&painter, c + vec2(width * 0.14, -90.0) + drift(4.0), height * 0.42, hue_color(hue + 0.14, 215));
+        glow_card(
+            &painter,
+            rect,
+            radius,
+            egui::Color32::from_rgb(6, 6, 8),
+            &[
+                (c + vec2(0.0, -70.0) + drift(0.0), height * 0.62, hue_color(hue, 235)),
+                (c + vec2(-width * 0.12, -20.0) + drift(2.0), height * 0.46, hue_color(hue + 0.52, 200)),
+                (c + vec2(width * 0.14, -90.0) + drift(4.0), height * 0.42, hue_color(hue + 0.14, 215)),
+            ],
+        );
 
         // Подписи сверху.
         let mut top = rect.top() + 16.0;

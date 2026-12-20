@@ -32,11 +32,21 @@ pub(crate) struct ProfileState {
     pub menu: bool,
     avatar_rect: Option<Rect>,
     banner_rect: Option<Rect>,
+    /// Открыта ли палитра своей темы, два её цвета и выбранный из них.
+    pub palette_open: bool,
+    palette: [egui::ecolor::Hsva; 2],
+    palette_slot: usize,
 }
 
 impl Default for ProfileState {
     fn default() -> Self {
-        Self { avatar: Slot::Empty, banner: Slot::Empty, background: Slot::Empty, menu: false, avatar_rect: None, banner_rect: None }
+        Self { avatar: Slot::Empty, banner: Slot::Empty, background: Slot::Empty, menu: false,
+            avatar_rect: None,
+            banner_rect: None,
+            palette_open: false,
+            palette: [egui::ecolor::Hsva::new(0.0, 0.0, 0.0, 1.0); 2],
+            palette_slot: 0,
+        }
     }
 }
 
@@ -230,8 +240,16 @@ impl NotaApp {
                 let text_x = avatar.right() + 18.0;
                 let name = account.as_ref().map_or("Гость", |a| a.login.as_str());
                 let painter = ui.painter();
-                let shown = if self.settings.badge.is_empty() { name.to_owned() } else { format!("{name} {}", self.settings.badge) };
-                painter.text(pos2(text_x, banner.bottom() + 14.0), Align2::LEFT_TOP, shown, FontId::proportional(26.0), theme::text());
+                let badge = self.settings.badge.as_str();
+                let picture = !badge.is_empty() && crate::badges::has_image(ui.ctx(), badge);
+                let shown = if badge.is_empty() || picture { name.to_owned() } else { format!("{name} {badge}") };
+                let galley = painter.layout_no_wrap(shown, FontId::proportional(26.0), theme::text());
+                let line = galley.size();
+                let at = pos2(text_x, banner.bottom() + 14.0);
+                painter.galley(at, galley, theme::text());
+                if picture {
+                    crate::badges::paint(ui.ctx(), painter, badge, pos2(at.x + line.x + 20.0, at.y + line.y / 2.0), 30.0);
+                }
                 let (plus, color) = match &account {
                     Some(a) if a.has_plus => ("Подписка Плюс", theme::accent()),
                     Some(_) => ("Без подписки: отрывки", theme::warn()),
@@ -469,7 +487,9 @@ impl NotaApp {
                     };
                     ui.painter().rect_filled(rect, theme::r(17.0), fill);
                     let color = if selected { theme::on_button() } else { theme::text() };
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, *badge, FontId::proportional(18.0), color);
+                    if !crate::badges::paint(ui.ctx(), ui.painter(), badge, rect.center(), 24.0) {
+                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, *badge, FontId::proportional(18.0), color);
+                    }
                     if response.on_hover_text(*name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !selected {
                         pick = Some(badge);
                     }
@@ -548,8 +568,87 @@ impl NotaApp {
     }
 
     /// Свои цвета: готовые сочетания и четыре цвета вручную.
+    /// Палитра: два цвета выбираются кругом оттенков, а программа сама скрещивает их в четыре темы.
+    fn palette_editor(&mut self, ui: &mut Ui) {
+        let c = |v: [u8; 3]| Color32::from_rgb(v[0], v[1], v[2]);
+        let label = if self.profile.palette_open { "Закрыть палитру" } else { "Открыть палитру" };
+        if widgets::chip(ui, label, self.profile.palette_open).clicked() {
+            self.profile.palette_open = !self.profile.palette_open;
+            if self.profile.palette_open {
+                self.profile.palette = [
+                    egui::ecolor::Hsva::from_srgb(self.settings.mix_a),
+                    egui::ecolor::Hsva::from_srgb(self.settings.mix_b),
+                ];
+            }
+        }
+        if !self.profile.palette_open {
+            ui.add_space(10.0);
+            return;
+        }
+        ui.add_space(8.0);
+        let mut apply = false;
+        egui::Frame::new().fill(theme::card()).corner_radius(theme::r(14.0)).inner_margin(14.0).show(ui, |ui| {
+            ui.label(RichText::new("Выбери два цвета. Программа сама скрестит их в готовую тему.").size(13.5).color(theme::text_weak()));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                for slot in 0..2 {
+                    let rgb = self.profile.palette[slot].to_srgb();
+                    let (rect, response) = ui.allocate_exact_size(vec2(96.0, 44.0), Sense::click());
+                    ui.painter().rect_filled(rect, theme::r(12.0), c(rgb));
+                    let picked = self.profile.palette_slot == slot;
+                    let ring = if picked { Stroke::new(2.0, theme::accent()) } else { Stroke::new(1.0, theme::overlay(30)) };
+                    ui.painter().rect_stroke(rect.expand(2.0), theme::r(14.0), ring, StrokeKind::Outside);
+                    let ink = if theme::is_light_rgb(rgb) { Color32::from_rgb(0x1B, 0x1B, 0x22) } else { Color32::WHITE };
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, format!("Цвет {}", slot + 1), FontId::proportional(14.0), ink);
+                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.profile.palette_slot = slot;
+                    }
+                }
+            });
+            ui.add_space(10.0);
+            let slot = self.profile.palette_slot;
+            ui.spacing_mut().slider_width = 280.0;
+            if egui::color_picker::color_picker_hsva_2d(ui, &mut self.profile.palette[slot], egui::color_picker::Alpha::Opaque) {
+                self.settings.mix_a = self.profile.palette[0].to_srgb();
+                self.settings.mix_b = self.profile.palette[1].to_srgb();
+                apply = true;
+            }
+            ui.add_space(12.0);
+            ui.label(RichText::new("Что получилось").size(14.0).color(theme::text_weak()));
+            ui.add_space(4.0);
+            let crossed = theme::cross(self.settings.mix_a, self.settings.mix_b);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for (index, (bg, accent)) in crossed.into_iter().enumerate() {
+                    let (rect, response) = ui.allocate_exact_size(vec2(112.0, 58.0), Sense::click());
+                    let picked = usize::from(self.settings.mix_mode) == index;
+                    let stroke = if picked { Stroke::new(2.0, theme::accent()) } else { Stroke::new(1.0, theme::overlay(24)) };
+                    ui.painter().rect_filled(rect, theme::r(12.0), c(bg));
+                    ui.painter().rect_stroke(rect, theme::r(12.0), stroke, StrokeKind::Inside);
+                    ui.painter().circle_filled(pos2(rect.left() + 20.0, rect.top() + 20.0), 9.0, c(accent));
+                    let ink = if theme::is_light_rgb(bg) { Color32::from_rgb(0x1B, 0x1B, 0x22) } else { Color32::from_rgb(0xF2, 0xF2, 0xF6) };
+                    ui.painter().text(pos2(rect.left() + 12.0, rect.bottom() - 14.0), Align2::LEFT_CENTER, theme::CROSS_NAMES[index], FontId::proportional(13.5), ink);
+                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        self.settings.mix_mode = index as u8;
+                        apply = true;
+                    }
+                }
+            });
+        });
+        if apply {
+            let (bg, accent) = theme::cross(self.settings.mix_a, self.settings.mix_b)[usize::from(self.settings.mix_mode).min(3)];
+            self.settings.custom_bg = bg;
+            self.settings.custom_accent = accent;
+            self.settings.custom_panel = None;
+            self.settings.custom_text = None;
+        }
+        ui.add_space(12.0);
+    }
+
     fn custom_editor(&mut self, ui: &mut Ui) {
         let before = self.settings.custom_theme();
+        self.palette_editor(ui);
         ui.label(RichText::new("Готовые сочетания").size(14.0).color(theme::text_weak()));
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
