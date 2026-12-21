@@ -179,6 +179,7 @@ mod tests {
                 cover: None,
                 available: true,
                 explicit: false,
+                released: None,
             })
             .collect()
     }

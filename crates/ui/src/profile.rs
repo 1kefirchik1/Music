@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 
 use crate::app::{Action, Msg, NotaApp};
-use crate::media::{self, cover_uv, Decoded, Kind, Media};
+use crate::media::{self, cover_uv, crop_uv, Crop, Decoded, Kind, Media, MAX_ZOOM};
 use crate::theme::{self, Style};
 use crate::{icons, widgets};
 
@@ -36,6 +36,14 @@ pub(crate) struct ProfileState {
     pub palette_open: bool,
     palette: [egui::ecolor::Hsva; 2],
     palette_slot: usize,
+    /// Открытое окно выбора положения картинки.
+    pub crop: Option<CropDialog>,
+}
+
+pub(crate) struct CropDialog {
+    kind: Kind,
+    crop: Crop,
+    preview: Option<(egui::TextureHandle, f32)>,
 }
 
 impl Default for ProfileState {
@@ -46,6 +54,7 @@ impl Default for ProfileState {
             palette_open: false,
             palette: [egui::ecolor::Hsva::new(0.0, 0.0, 0.0, 1.0); 2],
             palette_slot: 0,
+            crop: None,
         }
     }
 }
@@ -72,10 +81,11 @@ impl NotaApp {
             (Kind::Background, self.settings.background.clone()),
         ] {
             let Some(name) = name else { continue };
+            let crop = self.settings.crops[kind.index()];
             *self.profile.slot(kind) = Slot::Loading;
             let em = self.emitter();
             std::thread::spawn(move || {
-                let result = media::load(kind, &name).map(|d| (name, d));
+                let result = media::load(kind, &name, crop).map(|d| (name, d));
                 em.send(Msg::Media { kind, user: false, result });
             });
         }
@@ -99,7 +109,7 @@ impl NotaApp {
         }
         let em = self.emitter();
         std::thread::spawn(move || {
-            let result = media::import(kind, &path).and_then(|name| media::load(kind, &name).map(|d| (name, d)));
+            let result = media::import(kind, &path).and_then(|name| media::load(kind, &name, Crop::default()).map(|d| (name, d)));
             em.send(Msg::Media { kind, user: true, result });
         });
     }
@@ -111,7 +121,9 @@ impl NotaApp {
                 *self.profile.slot(kind) = Slot::Ready(media);
                 if user {
                     *self.saved_name(kind) = Some(name);
+                    self.settings.crops[kind.index()] = Crop::default();
                     self.settings_dirty();
+                    self.open_crop(kind);
                 }
             }
             Err(text) => {
@@ -124,6 +136,146 @@ impl NotaApp {
                 }
             }
         }
+    }
+
+    /// Открывает окно, где можно сдвинуть и приблизить картинку.
+    pub(crate) fn open_crop(&mut self, kind: Kind) {
+        let Some(name) = self.saved_name(kind).clone() else { return };
+        self.profile.crop = Some(CropDialog { kind, crop: self.settings.crops[kind.index()], preview: None });
+        let em = self.emitter();
+        std::thread::spawn(move || em.send(Msg::CropPreview(kind, media::preview(&name))));
+    }
+
+    pub(crate) fn on_crop_preview(&mut self, kind: Kind, result: Result<([usize; 2], Vec<u8>), String>) {
+        let Some(dialog) = self.profile.crop.as_mut().filter(|d| d.kind == kind) else { return };
+        match result {
+            Ok((size, rgba)) => {
+                let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                let tex = self.ctx.load_texture("crop-preview", image, egui::TextureOptions::LINEAR);
+                dialog.preview = Some((tex, size[0] as f32 / size[1] as f32));
+            }
+            Err(text) => {
+                tracing::warn!("предпросмотр: {text}");
+                self.profile.crop = None;
+            }
+        }
+    }
+
+    /// Окно «Положение картинки»: тянуть мышью, колесо или ползунок меняют увеличение.
+    pub(crate) fn draw_crop_dialog(&mut self, ctx: &egui::Context) {
+        use egui::{Frame, Margin};
+        let Some(dialog) = self.profile.crop.as_mut() else { return };
+        let kind = dialog.kind;
+        let (mut apply, mut cancel) = (false, false);
+        egui::Window::new("crop-dialog")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .frame(
+                Frame::new()
+                    .fill(theme::card().to_opaque())
+                    .stroke(Stroke::new(1.0, theme::overlay(30)))
+                    .corner_radius(theme::r(14.0) as u8)
+                    .inner_margin(Margin::symmetric(24, 20)),
+            )
+            .show(ctx, |ui| {
+                let title = match kind {
+                    Kind::Avatar => "Положение аватара",
+                    Kind::Banner => "Положение баннера",
+                    Kind::Background => "Положение фона",
+                };
+                ui.set_width(480.0);
+                ui.label(RichText::new(title).size(18.0).color(theme::text()));
+                ui.label(RichText::new("Тяните картинку мышью, колесом или ползунком меняйте размер.").size(13.0).color(theme::text_weak()));
+                ui.add_space(10.0);
+                let width = if kind == Kind::Avatar { 280.0 } else { 480.0 };
+                let size = vec2(width, width / kind.aspect());
+                let (outer, _) = ui.allocate_exact_size(vec2(480.0, size.y), Sense::hover());
+                let frame = Rect::from_center_size(outer.center(), size);
+                let r = ui.interact(frame, ui.scope_id().with("crop-drag"), Sense::click_and_drag());
+                ui.painter().rect_filled(frame, theme::r(10.0), theme::hover());
+                if let Some((tex, aspect)) = &dialog.preview {
+                    let uv = crop_uv(*aspect, kind.aspect(), dialog.crop);
+                    if r.dragged() {
+                        let d = r.drag_delta();
+                        let (free_x, free_y) = (1.0 - uv.width(), 1.0 - uv.height());
+                        if free_x > 1e-4 {
+                            dialog.crop.x = (dialog.crop.x - d.x / frame.width() * uv.width() / free_x).clamp(0.0, 1.0);
+                        }
+                        if free_y > 1e-4 {
+                            dialog.crop.y = (dialog.crop.y - d.y / frame.height() * uv.height() / free_y).clamp(0.0, 1.0);
+                        }
+                    }
+                    if r.hovered() {
+                        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                        if scroll != 0.0 {
+                            dialog.crop.zoom = (dialog.crop.zoom * (1.0 + scroll * 0.002)).clamp(1.0, MAX_ZOOM);
+                            ui.input_mut(|i| i.smooth_scroll_delta = vec2(0.0, 0.0));
+                        }
+                        ui.ctx().set_cursor_icon(if r.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                    }
+                    let uv = crop_uv(*aspect, kind.aspect(), dialog.crop);
+                    ui.painter().add(egui::Shape::image(tex.id(), frame, uv, Color32::WHITE));
+                } else {
+                    ui.painter().text(frame.center(), Align2::CENTER_CENTER, "Загрузка…", FontId::proportional(14.0), theme::text_weak());
+                }
+                if kind == Kind::Avatar {
+                    ui.painter().circle_stroke(frame.center(), frame.width() / 2.0 - 1.0, Stroke::new(1.5, Color32::from_white_alpha(170)));
+                }
+                ui.painter().rect_stroke(frame, theme::r(10.0), Stroke::new(1.0, theme::overlay(40)), StrokeKind::Inside);
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Размер  ").color(theme::text_weak()));
+                    let (bar, resp) = ui.allocate_exact_size(vec2(360.0, 22.0), Sense::click_and_drag());
+                    if let (true, Some(p)) = (resp.is_pointer_button_down_on() || resp.dragged() || resp.clicked(), resp.interact_pointer_pos()) {
+                        let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+                        dialog.crop.zoom = 1.0 + t * (MAX_ZOOM - 1.0);
+                    }
+                    let t = (dialog.crop.zoom - 1.0) / (MAX_ZOOM - 1.0);
+                    let rail = Rect::from_center_size(bar.center(), vec2(bar.width(), 4.0));
+                    ui.painter().rect_filled(rail, 2.0, theme::overlay(40));
+                    ui.painter().rect_filled(Rect::from_min_max(rail.min, pos2(rail.left() + rail.width() * t, rail.bottom())), 2.0, theme::accent());
+                    ui.painter().circle_filled(pos2(rail.left() + rail.width() * t, bar.center().y), 8.0, theme::accent());
+                });
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if widgets::pill(ui, "Готово", true).clicked() {
+                        apply = true;
+                    }
+                    if widgets::pill(ui, "По центру", false).clicked() {
+                        dialog.crop = Crop::default();
+                    }
+                    if widgets::pill(ui, "Отмена", false).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if apply {
+            let crop = dialog.crop;
+            self.profile.crop = None;
+            if self.settings.crops[kind.index()] != crop {
+                self.settings.crops[kind.index()] = crop;
+                self.settings_dirty();
+                self.reload_media(kind, crop);
+            }
+        } else if cancel {
+            self.profile.crop = None;
+        }
+    }
+
+    /// Перечитывает картинку с новым положением.
+    fn reload_media(&mut self, kind: Kind, crop: Crop) {
+        let Some(name) = self.saved_name(kind).clone() else { return };
+        let em = self.emitter();
+        std::thread::spawn(move || {
+            let result = media::load(kind, &name, crop).map(|d| (name, d));
+            em.send(Msg::Media { kind, user: false, result });
+        });
     }
 
     pub(crate) fn clear_media(&mut self, kind: Kind) {
@@ -255,6 +407,9 @@ impl NotaApp {
                     if widgets::pill(ui, "Сменить аватар", false).clicked() {
                         self.actions.push(Action::PickImage(Kind::Avatar));
                     }
+                    if self.profile.avatar.media().is_some() && widgets::pill(ui, "Положение", false).clicked() {
+                        self.actions.push(Action::EditImage(Kind::Avatar));
+                    }
                     if self.profile.avatar.media().is_some() && widgets::pill(ui, "Убрать аватар", false).clicked() {
                         self.actions.push(Action::ClearImage(Kind::Avatar));
                     }
@@ -338,7 +493,7 @@ impl NotaApp {
         let has_banner = self.profile.banner.media().is_some();
         let mut right = button.left() - 8.0;
         let items: Vec<(&str, Action)> = if has_banner {
-            vec![("Убрать баннер", Action::ClearImage(Kind::Banner)), ("Выбрать фото или GIF…", Action::PickImage(Kind::Banner))]
+            vec![("Убрать баннер", Action::ClearImage(Kind::Banner)), ("Положение", Action::EditImage(Kind::Banner)), ("Выбрать фото или GIF…", Action::PickImage(Kind::Banner))]
         } else {
             vec![("Выбрать фото или GIF…", Action::PickImage(Kind::Banner))]
         };
@@ -402,6 +557,9 @@ impl NotaApp {
             ui.spacing_mut().item_spacing.x = 10.0;
             if widgets::pill(ui, if has { "Сменить фон…" } else { "Выбрать фото или GIF…" }, true).clicked() {
                 self.actions.push(Action::PickImage(Kind::Background));
+            }
+            if has && widgets::pill(ui, "Положение", false).clicked() {
+                self.actions.push(Action::EditImage(Kind::Background));
             }
             if has && widgets::pill(ui, "Убрать фон", false).clicked() {
                 self.actions.push(Action::ClearImage(Kind::Background));
@@ -722,6 +880,25 @@ impl NotaApp {
         ui.add_space(8.0);
         if current == Style::Custom {
             self.custom_editor(ui);
+        }
+        ui.add_space(10.0);
+        ui.label(RichText::new("Метка «новый» у свежих треков").size(16.0).color(theme::text()));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            for (value, label) in [(1u8, "NEW"), (2, "На обложке"), (3, "Звёздочка"), (4, "Подпись"), (0, "Выключить")] {
+                if widgets::pill(ui, label, self.settings.new_badge == value).clicked() {
+                    self.settings.new_badge = value;
+                    self.settings_dirty();
+                }
+            }
+        });
+        if current == Style::Winter {
+            let mut snow = self.settings.snow;
+            if ui.checkbox(&mut snow, "Падающий снег").changed() {
+                self.settings.snow = snow;
+                self.settings_dirty();
+            }
         }
         let mut cover = self.settings.cover_accent;
         if ui.checkbox(&mut cover, "Цвет акцента под обложку играющего трека").changed() {

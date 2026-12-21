@@ -133,6 +133,7 @@ pub(crate) enum Msg {
     UpdateDownloaded(Result<std::path::PathBuf, String>),
     Update { manual: bool, result: Result<Option<crate::update::UpdateInfo>, String> },
     Picked(Kind, Option<std::path::PathBuf>),
+    CropPreview(Kind, Result<([usize; 2], Vec<u8>), String>),
     IconPicked(Option<std::path::PathBuf>),
     IconChanged(Result<(), String>),
     TransferPicked(Option<std::path::PathBuf>),
@@ -175,6 +176,7 @@ pub(crate) enum Action {
     SetStyle(Style),
     PickImage(Kind),
     ClearImage(Kind),
+    EditImage(Kind),
     ReloadIcons,
 }
 
@@ -729,6 +731,7 @@ impl NotaApp {
                 }
             }
             Msg::Media { kind, user, result } => self.on_media(kind, user, result),
+            Msg::CropPreview(kind, result) => self.on_crop_preview(kind, result),
             Msg::TransferPicked(path) => {
                 if let Some(path) = path {
                     self.transfer_read(path);
@@ -822,6 +825,7 @@ impl NotaApp {
             }
             Action::PickImage(kind) => self.pick_media(kind),
             Action::ClearImage(kind) => self.clear_media(kind),
+            Action::EditImage(kind) => self.open_crop(kind),
             Action::ReloadIcons => {
                 self.reload_icons();
                 self.toast("Значки перечитаны", false);
@@ -1046,8 +1050,13 @@ impl eframe::App for NotaApp {
         self.draw_confirm_delete(&ctx);
         self.draw_sound_popup(&ctx);
         self.draw_update_dialog(&ctx);
+        self.draw_crop_dialog(&ctx);
+        crate::list::set_new_badge(self.settings.new_badge);
         self.draw_toast(ui);
         self.paint_drop_hint(&ctx);
+        if self.settings.snow && theme::style() == Style::Winter {
+            crate::season::paint_snow(&ctx);
+        }
         self.window_chrome(&ctx);
         self.window_edges(&ctx);
         self.run_actions();

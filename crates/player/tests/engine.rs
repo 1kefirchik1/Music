@@ -87,6 +87,7 @@ fn track(id: &str, available: bool) -> Track {
         cover: None,
         available,
         explicit: false,
+        released: None,
     }
 }
 

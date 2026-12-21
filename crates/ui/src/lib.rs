@@ -15,6 +15,7 @@ mod now;
 mod player_bar;
 mod profile;
 mod settings;
+mod season;
 mod sound;
 mod theme;
 mod transfer;

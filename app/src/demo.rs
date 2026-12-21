@@ -156,6 +156,8 @@ impl DemoApi {
                     cover: (i != 9).then(|| format!("{base}/cover/{album}/%%")),
                     available: i != 6,
                     explicit: i == 4,
+                    // Пара свежих треков, чтобы увидеть метку «новый».
+                    released: (i == 1 || i == 3).then(|| fresh_date(2)),
                 }
             })
             .collect();
@@ -484,4 +486,19 @@ fn hsv(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
     };
     let m = v - c;
     (r + m, g + m, b + m)
+}
+
+/// Дата `ГГГГ-ММ-ДД` за `days_ago` дней до сегодня (для демонстрационных данных).
+fn fresh_date(days_ago: i64) -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let z = (now / 86_400) as i64 - days_ago + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }

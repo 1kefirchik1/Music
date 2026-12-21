@@ -25,6 +25,8 @@ pub struct Track {
     pub cover: Option<String>,
     pub available: bool,
     pub explicit: bool,
+    /// Дата выхода альбома (`2026-12-18`), если сервис её прислал.
+    pub released: Option<String>,
 }
 
 impl Track {

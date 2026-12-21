@@ -354,9 +354,9 @@ impl NotaApp {
                 let (full, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
                 let content_w = avail.min(1040.0);
                 let row = Rect::from_min_size(pos2(full.left() + (avail - content_w) / 2.0, full.top()), vec2(content_w, height));
-                let hero_rect = if wide { Rect::from_min_max(pos2(row.left() + 300.0, row.top()), row.max) } else { row };
+                let hero_rect = if wide { Rect::from_min_max(pos2(row.left() + 340.0, row.top()), row.max) } else { row };
                 if wide {
-                    let wheel = Rect::from_min_max(row.min, pos2(row.left() + 280.0, row.bottom()));
+                    let wheel = Rect::from_min_max(row.min, pos2(row.left() + 320.0, row.bottom()));
                     self.wave_wheel(ui, wheel);
                 }
                 ui.scope_builder(egui::UiBuilder::new().max_rect(hero_rect), |ui| {
@@ -499,14 +499,17 @@ impl NotaApp {
         items.push((Kind::Anime, "Источник", "Аниме", source == 2, "anime"));
         items.push((Kind::Likes, "Источник", "По любимым трекам", source == 3, "likes"));
 
-        const PAD: f32 = 36.0;
-        let total = items.len() as f32 * STEP + 2.0 * PAD;
-        let max_scroll = (total - rect.height()).max(0.0);
+        // Колесо замкнуто в круг: пункты идут по дуге и после последнего снова появляется первый.
+        const RADIUS: f32 = 520.0;
+        const INSET: f32 = 56.0;
+        let period = items.len() as f32 * STEP;
         let response = ui.interact(rect, ui.scope_id().with("wave-wheel"), Sense::click_and_drag());
+        let mut moved = response.dragged();
         if response.hovered() {
             let delta = ui.input(|i| i.smooth_scroll_delta.y);
             if delta != 0.0 {
                 self.wave.wheel -= delta;
+                moved = true;
                 // Колесо забирает прокрутку себе, страница под ним стоит.
                 ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
             }
@@ -514,20 +517,37 @@ impl NotaApp {
         if response.dragged() {
             self.wave.wheel -= response.drag_delta().y;
         }
-        self.wave.wheel = self.wave.wheel.clamp(0.0, max_scroll);
+        // Отпустили: колесо мягко доворачивается до ближайшего пункта.
+        if !moved {
+            let target = (self.wave.wheel / STEP).round() * STEP;
+            let diff = target - self.wave.wheel;
+            if diff.abs() > 0.4 {
+                self.wave.wheel += diff * 0.22;
+                ui.ctx().request_repaint();
+            } else {
+                self.wave.wheel = target;
+            }
+        }
+        self.wave.wheel = self.wave.wheel.rem_euclid(period);
 
         let painter = ui.painter_at(rect);
         let pointer = response.hover_pos();
+        let half = rect.height() / 2.0;
         let mut clicked = None;
         for (i, (_, caption, label, selected, icon)) in items.iter().enumerate() {
-            let top = rect.top() + PAD + i as f32 * STEP - self.wave.wheel;
-            let row = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), STEP));
-            if row.bottom() < rect.top() || row.top() > rect.bottom() {
+            // Смещение от середины колеса, приведённое к кругу.
+            let mut d = (i as f32 * STEP - self.wave.wheel).rem_euclid(period);
+            if d > period / 2.0 {
+                d -= period;
+            }
+            if d.abs() > half + STEP / 2.0 {
                 continue;
             }
-            // Чем ближе к краю, тем бледнее.
-            let edge = (row.center().y - rect.top()).min(rect.bottom() - row.center().y);
-            let fade = (edge / 70.0).clamp(0.12, 1.0);
+            let bulge = RADIUS - (RADIUS * RADIUS - (d * d).min(RADIUS * RADIUS * 0.95)).sqrt();
+            let left = rect.left() + INSET - bulge;
+            let row = Rect::from_min_size(pos2(left, rect.center().y + d - STEP / 2.0), vec2(rect.right() - left, STEP));
+            // Чем дальше от середины, тем бледнее.
+            let fade = (1.0 - (d.abs() / half).powi(2) * 0.9).clamp(0.12, 1.0);
             let hovered = pointer.is_some_and(|p| row.contains(p));
             let center = pos2(row.left() + 40.0, row.center().y);
             let lively = if *selected || hovered { 1.0 } else { 0.7 };
@@ -540,7 +560,7 @@ impl NotaApp {
             let ink = if *selected { theme::accent() } else if hovered { theme::text() } else { theme::text_weak() };
             wheel_icon(&painter, icon, center, 13.0, ink.gamma_multiply(fade));
             let x = row.left() + 86.0;
-            let width = row.right() - x - 6.0;
+            let width = rect.right() - x - 6.0;
             let main = if *selected { theme::accent() } else if hovered { theme::text() } else { theme::text_weak() };
             if caption.is_empty() {
                 let galley = crate::list::fit(&painter, label, FontId::proportional(16.0), main.gamma_multiply(fade), width);
@@ -798,6 +818,11 @@ fn wheel_icon(painter: &egui::Painter, name: &str, c: egui::Pos2, r: f32, col: e
             line(pts, false);
             line(vec![pt(-0.2, -0.95), pt(-0.7, -0.5), pt(-0.2, -0.05)], false);
         }
+        "track" => {
+            // Нота: головка, штиль и флажок.
+            painter.circle_filled(pt(-0.35, 0.6), r * 0.38, col);
+            line(vec![pt(0.0, 0.6), pt(0.0, -0.85), pt(0.7, -0.5)], false);
+        }
         "anime" => {
             for k in 0..5 {
                 let a = -PI / 2.0 + k as f32 * TAU / 5.0;
@@ -847,30 +872,32 @@ impl NotaApp {
             ],
         );
 
-        // Подписи сверху.
-        let mut top = rect.top() + 16.0;
-        if let Some(label) = &self.wave.label {
-            let text = match self.wave.source {
-                1 => format!("Волна по треку: {label}"),
-                3 => format!("Волна по любимому: {label}"),
-                _ => format!("Волна: {label}"),
-            };
-            let galley = crate::list::fit(&painter, &text, FontId::proportional(13.5), look.ink.gamma_multiply(0.82), width - 250.0);
-            painter.galley(pos2(rect.left() + 20.0, top + 8.0 - galley.size().y / 2.0), galley, look.ink);
-            top += 22.0;
-        }
+        // Плашка сверху по центру: значок и название того, по чему играет волна.
+        let (caption, title, icon) = match (self.wave.source, &self.wave.label) {
+            (1, Some(label)) => ("По треку", label.clone(), "track"),
+            (2, _) => ("Жанр", "Аниме".to_owned(), "anime"),
+            (3, Some(label)) => ("По любимому", label.clone(), "likes"),
+            _ => ("Волна", "Моя волна".to_owned(), "any"),
+        };
+        let cap = painter.layout_no_wrap(caption.to_owned(), FontId::proportional(12.0), look.ink.gamma_multiply(0.62));
+        let name = crate::list::fit(&painter, &title, FontId::proportional(14.5), look.ink, (width - 200.0 - cap.size().x).max(80.0));
+        let chip_w = 14.0 + 26.0 + 10.0 + cap.size().x + 8.0 + name.size().x + 18.0;
+        let chip = Rect::from_center_size(pos2(rect.center().x, rect.top() + 28.0), vec2(chip_w, 36.0));
+        painter.rect_filled(chip, 18.0, look.ink.gamma_multiply(if look.light { 0.10 } else { 0.12 }));
+        painter.rect_stroke(chip, 18.0, Stroke::new(1.0, look.ink.gamma_multiply(0.20)), egui::StrokeKind::Inside);
+        let badge = pos2(chip.left() + 14.0 + 13.0, chip.center().y);
+        painter.circle_filled(badge, 13.0, theme::accent());
+        let on_accent = if theme::is_light_rgb([theme::accent().r(), theme::accent().g(), theme::accent().b()]) {
+            egui::Color32::from_rgb(0x14, 0x14, 0x1A)
+        } else {
+            egui::Color32::WHITE
+        };
+        wheel_icon(&painter, icon, badge, 7.5, on_accent);
+        let text_x = badge.x + 13.0 + 10.0;
+        painter.galley(pos2(text_x, chip.center().y - cap.size().y / 2.0), cap.clone(), look.ink);
+        painter.galley(pos2(text_x + cap.size().x + 8.0, chip.center().y - name.size().y / 2.0), name, look.ink);
         if let Some(note) = &self.wave.note {
-            painter.text(pos2(rect.left() + 20.0, top + 8.0), Align2::LEFT_CENTER, note, FontId::proportional(13.0), theme::accent());
-        }
-        if self.wave.label.is_some() {
-            let back = Rect::from_center_size(pos2(rect.right() - 110.0, rect.top() + 24.0), vec2(190.0, 30.0));
-            let hit = ui.interact(back, ui.scope_id().with("wave-back"), Sense::click());
-            let fill = if hit.hovered() { look.ink.gamma_multiply(0.18) } else { look.ink.gamma_multiply(0.10) };
-            painter.rect_filled(back, 15.0, fill);
-            painter.text(back.center(), Align2::CENTER_CENTER, "Обычная волна", FontId::proportional(13.5), theme::accent());
-            if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                self.actions.push(Action::WaveStart);
-            }
+            painter.text(pos2(rect.center().x, chip.bottom() + 14.0), Align2::CENTER_CENTER, note, FontId::proportional(13.0), theme::accent());
         }
 
         // Крупное имя исполнителя.

@@ -73,6 +73,7 @@ impl TrackDto {
             .filter(|u| !u.is_empty())
             .or(self.og_image)
             .or_else(|| album.as_ref().and_then(|a| a.cover_uri.clone()));
+        let released = album.as_ref().and_then(|a| a.release_date.as_deref()).and_then(|d| d.get(..10)).map(str::to_owned);
         Track {
             id: self.id.0,
             title: self.title.unwrap_or_else(|| "Без названия".into()),
@@ -86,6 +87,7 @@ impl TrackDto {
             cover: cover_url(scheme, cover),
             available: self.available.unwrap_or(true),
             explicit: self.content_warning.as_deref() == Some("explicit"),
+            released,
         }
     }
 }
@@ -128,6 +130,7 @@ pub struct AlbumDto {
     #[serde(default)]
     artists: Vec<Value>,
     year: Option<u32>,
+    release_date: Option<String>,
     track_count: Option<u32>,
     cover_uri: Option<String>,
 }

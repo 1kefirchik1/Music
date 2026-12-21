@@ -4,8 +4,10 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use eframe::egui::text::{LayoutJob, TextFormat, TextWrapping};
-use eframe::egui::{self, pos2, vec2, Color32, FontId, Galley, Painter, Rect, Response, Sense, Ui};
+use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, FontId, Galley, Painter, Rect, Response, Sense, Stroke, Ui};
 use ym_api::Track;
+
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::app::Action;
 use crate::covers::Covers;
@@ -19,6 +21,38 @@ pub enum ListMode {
     Normal,
     /// Очередь воспроизведения: щелчок переходит к треку, строку можно убрать.
     Queue { current: usize },
+}
+
+static NEW_BADGE: AtomicU8 = AtomicU8::new(1);
+
+/// Вид метки «новый» (0 — выключена).
+pub fn set_new_badge(kind: u8) {
+    NEW_BADGE.store(kind, Ordering::Relaxed);
+}
+
+/// Номер дня по календарю (дней с 1970-01-01) для даты `ГГГГ-ММ-ДД`.
+fn day_number(date: &str) -> Option<i64> {
+    let mut parts = date.get(..10)?.split('-');
+    let y: i64 = parts.next()?.parse().ok()?;
+    let m: i64 = parts.next()?.parse().ok()?;
+    let d: i64 = parts.next()?.parse().ok()?;
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
+}
+
+/// Вышел ли трек за последние 7 дней (и не «из будущего» дальше чем на день).
+fn is_new(track: &Track) -> bool {
+    let Some(day) = track.released.as_deref().and_then(day_number) else { return false };
+    let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else { return false };
+    let today = (now.as_secs() / 86_400) as i64;
+    (today - 7..=today + 1).contains(&day)
 }
 
 pub struct ListCtx<'a> {
@@ -171,7 +205,8 @@ fn track_row(ui: &mut Ui, lc: &mut ListCtx, tracks: &Arc<Vec<Track>>, index: usi
     }
 
     // Название, исполнитель и альбом.
-    let text_left = cover_rect.right() + 14.0;
+    let badge = if is_new(track) { NEW_BADGE.load(Ordering::Relaxed) } else { 0 };
+    let text_left = cover_rect.right() + 14.0 + if badge == 3 { 16.0 } else { 0.0 };
     let right_block = 16.0 + 46.0 + 40.0;
     let show_album = width >= 860.0;
     let album_w = if show_album { (width - 90.0 - right_block) * 0.3 } else { 0.0 };
@@ -199,7 +234,47 @@ fn track_row(ui: &mut Ui, lc: &mut ListCtx, tracks: &Arc<Vec<Track>>, index: usi
     let block_h = title.size().y + artist_h + 2.0;
     let top = rect.center().y - block_h / 2.0;
     let artist_y = top + title.size().y + 2.0;
+    let title_size = title.size();
     painter.galley(pos2(text_left, top), title, title_color);
+    let accent = theme::accent();
+    match badge {
+        1 => {
+            let font = FontId::proportional(11.5);
+            let label = painter.layout_no_wrap("NEW".to_owned(), font, theme::on_accent());
+            let x = text_left + title_size.x + 8.0;
+            if x + label.size().x + 14.0 < text_right {
+                let pill = Rect::from_min_size(pos2(x, top + (title_size.y - 18.0) / 2.0), vec2(label.size().x + 14.0, 18.0));
+                painter.rect_filled(pill, 6.0, accent);
+                painter.galley(pill.center() - label.size() / 2.0, label, theme::on_accent());
+            }
+        }
+        2 => {
+            let strip = Rect::from_min_max(pos2(cover_rect.left(), cover_rect.bottom() - 15.0), cover_rect.right_bottom());
+            painter.rect_filled(strip, CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 }, accent);
+            painter.text(strip.center(), egui::Align2::CENTER_CENTER, "НОВОЕ", FontId::proportional(9.5), theme::on_accent());
+        }
+        3 => {
+            let c = pos2(text_left - 9.0, top + title_size.y / 2.0);
+            let (long, short) = (6.0, 1.9);
+            let points: Vec<egui::Pos2> = (0..8)
+                .map(|i| {
+                    let r = if i % 2 == 0 { long } else { short };
+                    let a = i as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2;
+                    c + vec2(a.cos(), a.sin()) * r
+                })
+                .collect();
+            painter.add(egui::Shape::convex_polygon(points, theme::heart(), Stroke::NONE));
+        }
+        _ => {}
+    }
+    if badge == 4 {
+        let names = track.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+        let used = painter.layout_no_wrap(names, artist_font.clone(), weak).size().x;
+        let x = text_left + used + 8.0;
+        if x + 100.0 < text_right {
+            painter.text(pos2(x, artist_y), egui::Align2::LEFT_TOP, "· Новинка недели", artist_font.clone(), accent);
+        }
+    }
     let artist_hit = artist_links(ui, &painter, pos2(text_left, artist_y), &track.artists, artist_font, weak, max_w);
     if let Some(artist) = artist_hit {
         lc.actions.push(open_artist_action(artist));

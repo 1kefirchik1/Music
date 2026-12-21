@@ -25,7 +25,49 @@ pub enum Kind {
     Background,
 }
 
+/// Положение картинки в рамке: центр показываемой области (0–1 по каждой оси) и увеличение.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Crop {
+    pub x: f32,
+    pub y: f32,
+    pub zoom: f32,
+}
+
+impl Default for Crop {
+    fn default() -> Self {
+        Self { x: 0.5, y: 0.5, zoom: 1.0 }
+    }
+}
+
+pub const MAX_ZOOM: f32 = 4.0;
+
+/// Какая часть картинки (в долях 0–1) видна в рамке с пропорциями `frame_aspect`.
+pub fn crop_uv(image_aspect: f32, frame_aspect: f32, crop: Crop) -> egui::Rect {
+    let zoom = crop.zoom.clamp(1.0, MAX_ZOOM);
+    let (mut u, mut v) = if image_aspect > frame_aspect { (frame_aspect / image_aspect, 1.0) } else { (1.0, image_aspect / frame_aspect) };
+    u /= zoom;
+    v /= zoom;
+    let left = (1.0 - u) * crop.x.clamp(0.0, 1.0);
+    let top = (1.0 - v) * crop.y.clamp(0.0, 1.0);
+    egui::Rect::from_min_max(egui::pos2(left, top), egui::pos2(left + u, top + v))
+}
+
 impl Kind {
+    pub fn index(self) -> usize {
+        match self {
+            Kind::Avatar => 0,
+            Kind::Banner => 1,
+            Kind::Background => 2,
+        }
+    }
+
+    /// Пропорции рамки, в которую ложится картинка.
+    pub fn aspect(self) -> f32 {
+        let ((w, h), _) = self.sizes();
+        w as f32 / h as f32
+    }
+
     pub fn stem(self) -> &'static str {
         match self {
             Kind::Avatar => "avatar",
@@ -54,7 +96,7 @@ pub struct Decoded {
     /// Первый кадр: им рисуется неподвижная картинка.
     pub first: Vec<u8>,
     /// Для GIF с несколькими кадрами: файл и размер кадра, чтобы читать анимацию потоком.
-    pub animation: Option<(PathBuf, (u32, u32))>,
+    pub animation: Option<(PathBuf, (u32, u32), Crop)>,
 }
 
 pub fn profile_dir() -> Option<PathBuf> {
@@ -90,15 +132,29 @@ pub fn remove_files(kind: Kind) {
 }
 
 /// Читает картинку из папки профиля по имени из настроек.
-pub fn load(kind: Kind, name: &str) -> Result<Decoded, String> {
+pub fn load(kind: Kind, name: &str, crop: Crop) -> Result<Decoded, String> {
     if name.contains(['/', '\\']) || name.contains("..") {
         return Err("недопустимое имя файла".into());
     }
     let path = profile_dir().ok_or("не найдена папка настроек")?.join(name);
-    decode(kind, &path)
+    decode(kind, &path, crop)
 }
 
-pub fn decode(kind: Kind, path: &Path) -> Result<Decoded, String> {
+/// Уменьшенная копия всей картинки (первый кадр у GIF) для окна выбора положения.
+pub fn preview(name: &str) -> Result<([usize; 2], Vec<u8>), String> {
+    if name.contains(['/', '\\']) || name.contains("..") {
+        return Err("недопустимое имя файла".into());
+    }
+    let path = profile_dir().ok_or("не найдена папка настроек")?.join(name);
+    let img = match image::open(&path) {
+        Ok(img) => img,
+        Err(e) => return Err(format!("не получилось прочитать картинку: {e}")),
+    };
+    let img = img.resize(1024, 1024, FilterType::Triangle);
+    Ok(([img.width() as usize, img.height() as usize], img.to_rgba8().into_raw()))
+}
+
+pub fn decode(kind: Kind, path: &Path, crop: Crop) -> Result<Decoded, String> {
     let (still, anim) = kind.sizes();
     let mut head = [0u8; 6];
     let read = std::fs::File::open(path)
@@ -114,22 +170,28 @@ pub fn decode(kind: Kind, path: &Path) -> Result<Decoded, String> {
             let multi = frames.next().is_some_and(|f| f.is_ok());
             return Ok(Decoded {
                 size: [anim.0 as usize, anim.1 as usize],
-                first: fit(&first, anim),
-                animation: multi.then(|| (path.to_path_buf(), anim)),
+                first: fit(&first, anim, crop),
+                animation: multi.then(|| (path.to_path_buf(), anim, crop)),
             });
         }
         return Err("в GIF нет кадров".into());
     }
     let img = image::open(path).map_err(|e| format!("не получилось прочитать картинку: {e}"))?;
-    Ok(Decoded { size: [still.0 as usize, still.1 as usize], first: fit(&img, still), animation: None })
+    Ok(Decoded { size: [still.0 as usize, still.1 as usize], first: fit(&img, still, crop), animation: None })
 }
 
-fn fit(img: &DynamicImage, (w, h): (u32, u32)) -> Vec<u8> {
-    img.resize_to_fill(w, h, FilterType::Triangle).to_rgba8().into_raw()
+fn fit(img: &DynamicImage, (w, h): (u32, u32), crop: Crop) -> Vec<u8> {
+    let uv = crop_uv(img.width() as f32 / img.height() as f32, w as f32 / h as f32, crop);
+    let (iw, ih) = (img.width() as f32, img.height() as f32);
+    let x = (uv.min.x * iw).round() as u32;
+    let y = (uv.min.y * ih).round() as u32;
+    let cw = ((uv.width() * iw).round() as u32).clamp(1, img.width() - x.min(img.width() - 1));
+    let ch = ((uv.height() * ih).round() as u32).clamp(1, img.height() - y.min(img.height() - 1));
+    img.crop_imm(x.min(img.width() - 1), y.min(img.height() - 1), cw, ch).resize_exact(w, h, FilterType::Triangle).to_rgba8().into_raw()
 }
 
 /// Бесконечно читает GIF по кругу и отдаёт кадры; поток сам завершается, когда получатель закрыт.
-fn stream_gif(path: PathBuf, size: (u32, u32)) -> Receiver<Frame> {
+fn stream_gif(path: PathBuf, size: (u32, u32), crop: Crop) -> Receiver<Frame> {
     // Всего два кадра вперёд: этого хватает, а памяти почти не нужно.
     let (tx, rx) = sync_channel::<Frame>(2);
     let spawned = std::thread::Builder::new().name("gif-stream".into()).spawn(move || loop {
@@ -145,7 +207,7 @@ fn stream_gif(path: PathBuf, size: (u32, u32)) -> Receiver<Frame> {
                 ms = 100;
             }
             let img = DynamicImage::ImageRgba8(frame.into_buffer());
-            let frame = Frame { rgba: fit(&img, size), delay: Duration::from_millis(u64::from(ms)) };
+            let frame = Frame { rgba: fit(&img, size, crop), delay: Duration::from_millis(u64::from(ms)) };
             any = true;
             if tx.send(frame).is_err() {
                 return;
@@ -163,7 +225,7 @@ fn stream_gif(path: PathBuf, size: (u32, u32)) -> Receiver<Frame> {
 
 /// Готовая картинка профиля: неподвижный кадр всегда, живой — когда открыт профиль.
 pub struct Media {
-    animation: Option<(PathBuf, (u32, u32))>,
+    animation: Option<(PathBuf, (u32, u32), Crop)>,
     size: [usize; 2],
     still: TextureHandle,
     live: Option<TextureHandle>,
@@ -194,8 +256,8 @@ impl Media {
     /// Текстура для страницы профиля. Для GIF берёт следующий кадр у потока, когда подошло его время,
     /// и просит перерисовать окно к следующему кадру.
     pub fn current(&mut self, ctx: &egui::Context, kind: Kind) -> egui::TextureId {
-        let Some((path, size)) = &self.animation else { return self.still.id() };
-        let stream = self.stream.get_or_insert_with(|| stream_gif(path.clone(), *size));
+        let Some((path, size, crop)) = &self.animation else { return self.still.id() };
+        let stream = self.stream.get_or_insert_with(|| stream_gif(path.clone(), *size, *crop));
         let now = Instant::now();
         if self.live.is_none() || now >= self.next_at {
             match stream.try_recv() {
@@ -256,12 +318,22 @@ mod tests {
     }
 
     #[test]
+    fn crop_zoom_and_focus_move_the_window() {
+        let full = crop_uv(2.0, 2.0, Crop::default());
+        assert!((full.width() - 1.0).abs() < 1e-6);
+        let zoomed = crop_uv(2.0, 2.0, Crop { x: 1.0, y: 0.0, zoom: 2.0 });
+        assert!((zoomed.max.x - 1.0).abs() < 1e-6 && zoomed.min.y.abs() < 1e-6 && (zoomed.width() - 0.5).abs() < 1e-6);
+        let wide = crop_uv(4.0, 1.0, Crop { x: 0.0, y: 0.5, zoom: 1.0 });
+        assert!(wide.min.x.abs() < 1e-6 && (wide.width() - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
     fn decodes_still_and_gif() {
         let dir = std::env::temp_dir().join(format!("nota-media-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("a.png");
         image::RgbaImage::from_pixel(50, 20, image::Rgba([200, 30, 30, 255])).save(&png).unwrap();
-        let d = decode(Kind::Banner, &png).unwrap();
+        let d = decode(Kind::Banner, &png, Crop::default()).unwrap();
         assert_eq!((d.size, d.animation.is_some()), ([960, 240], false));
 
         let gif = dir.join("a.gif");
@@ -277,16 +349,16 @@ mod tests {
             });
             enc.encode_frames(frames).unwrap();
         }
-        let d = decode(Kind::Avatar, &gif).unwrap();
+        let d = decode(Kind::Avatar, &gif, Crop::default()).unwrap();
         assert_eq!((d.size, d.animation.is_some()), ([192, 192], true));
         // Поток отдаёт кадры по кругу, дольше, чем в файле.
-        let (path, size) = d.animation.unwrap();
-        let rx = stream_gif(path, size);
+        let (path, size, crop) = d.animation.unwrap();
+        let rx = stream_gif(path, size, crop);
         for _ in 0..15 {
             let frame = rx.recv_timeout(Duration::from_secs(5)).unwrap();
             assert_eq!(frame.rgba.len(), 192 * 192 * 4);
         }
-        assert!(decode(Kind::Avatar, &dir.join("missing.gif")).is_err());
+        assert!(decode(Kind::Avatar, &dir.join("missing.gif"), Crop::default()).is_err());
         std::fs::remove_dir_all(dir).ok();
     }
 }
