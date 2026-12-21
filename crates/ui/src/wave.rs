@@ -343,11 +343,17 @@ impl NotaApp {
                 ui.add_space(4.0);
 
                 let hero = active && (self.state.track.is_some() || starting);
-                let height = if hero { 480.0 } else { 380.0 };
+                let height = 480.0;
                 let avail = ui.available_width();
                 // В широком окне параметры крутятся колесом слева, в узком — идут чипами под карточкой.
                 let wide = avail >= 760.0;
-                let (row, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
+                // В широком окне колесо и карточка стоят по центру страницы.
+                if wide {
+                    ui.add_space(((ui.available_height() - height) / 2.0 - 16.0).max(0.0));
+                }
+                let (full, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
+                let content_w = avail.min(1040.0);
+                let row = Rect::from_min_size(pos2(full.left() + (avail - content_w) / 2.0, full.top()), vec2(content_w, height));
                 let hero_rect = if wide { Rect::from_min_max(pos2(row.left() + 300.0, row.top()), row.max) } else { row };
                 if wide {
                     let wheel = Rect::from_min_max(row.min, pos2(row.left() + 280.0, row.bottom()));
@@ -382,12 +388,6 @@ impl NotaApp {
                             .color(theme::text_faint()),
                     );
                 }
-                ui.add_space(14.0);
-                ui.label(
-                    RichText::new("Волна по треку: нажми на трек правой кнопкой в поиске или в «Мне нравится» и выбери «Включить волну по треку».")
-                        .size(13.0)
-                        .color(theme::text_faint()),
-                );
                 ui.add_space(24.0);
             });
         });
@@ -396,7 +396,8 @@ impl NotaApp {
     /// Карточка «включить волну» (пока волна не играет): чёрный фон, мягкие пятна цвета, крупная кнопка.
     fn wave_card(&mut self, ui: &mut Ui, active: bool, playing: bool, starting: bool) {
         let width = ui.available_width();
-        let height = 380.0;
+        let height = ui.max_rect().height().min(480.0);
+        let dy = (height - 380.0) / 2.0;
         let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         let time = ui.input(|i| i.time) as f32;
         ui.ctx().request_repaint_after(Duration::from_millis(50));
@@ -435,7 +436,7 @@ impl NotaApp {
             }
             size -= 4.0;
         };
-        let at = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 138.0 - galley.size().y / 2.0);
+        let at = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 138.0 + dy - galley.size().y / 2.0);
         for d in [vec2(-1.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 0.0)] {
             painter.galley(at + d, galley.clone(), white);
         }
@@ -448,9 +449,9 @@ impl NotaApp {
             "Сервис подбирает треки и учитывает, что ты пропускаешь".to_owned()
         };
         let galley = crate::list::fit(&painter, &caption, FontId::proportional(15.0), look.ink.gamma_multiply(0.78), width - 48.0);
-        painter.galley(pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 212.0), galley, white);
+        painter.galley(pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 212.0 + dy), galley, white);
 
-        let center = pos2(rect.center().x, rect.top() + 300.0);
+        let center = pos2(rect.center().x, rect.top() + 300.0 + dy);
         let button = Rect::from_center_size(center, vec2(84.0, 84.0));
         let response = ui.interact(button, ui.scope_id().with("wave-button"), Sense::click());
         let fill = if response.hovered() { theme::accent().gamma_multiply(1.12) } else { theme::accent() };
