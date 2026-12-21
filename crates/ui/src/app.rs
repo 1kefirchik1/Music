@@ -132,7 +132,6 @@ pub(crate) enum Msg {
     WaveBatch { token: u64, kind: Fetch, result: Result<WaveBatch, Failure> },
     UpdateDownloaded(Result<std::path::PathBuf, String>),
     Update { manual: bool, result: Result<Option<crate::update::UpdateInfo>, String> },
-    WaveFound(Result<Vec<Track>, Failure>),
     Picked(Kind, Option<std::path::PathBuf>),
     IconPicked(Option<std::path::PathBuf>),
     IconChanged(Result<(), String>),
@@ -709,7 +708,6 @@ impl NotaApp {
                 self.toast(format!("Не удалось изменить «Мне нравится»: {text}"), true);
             }
             Msg::WaveBatch { token, kind, result } => self.on_wave_batch(token, kind, result),
-            Msg::WaveFound(result) => self.on_wave_found(result),
             Msg::Update { manual, result } => self.on_update(manual, result),
             Msg::UpdateDownloaded(result) => self.on_update_downloaded(result),
             Msg::IconPicked(path) => {

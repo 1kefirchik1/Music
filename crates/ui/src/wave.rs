@@ -51,9 +51,6 @@ pub(crate) struct WaveState {
     /// Прокрутка колеса параметров, пикселей от верха списка.
     wheel: f32,
     /// Поиск трека для волны.
-    pub query: String,
-    pub found: Vec<ym_api::Track>,
-    pub searching: bool,
     /// Очередь отчётов: уходят по одному и в том порядке, в каком случились.
     reports: Option<tokio::sync::mpsc::UnboundedSender<(String, WaveEvent)>>,
 }
@@ -385,7 +382,12 @@ impl NotaApp {
                             .color(theme::text_faint()),
                     );
                 }
-                self.wave_by_track(ui);
+                ui.add_space(14.0);
+                ui.label(
+                    RichText::new("Волна по треку: нажми на трек правой кнопкой в поиске или в «Мне нравится» и выбери «Включить волну по треку».")
+                        .size(13.0)
+                        .color(theme::text_faint()),
+                );
                 ui.add_space(24.0);
             });
         });
@@ -953,72 +955,6 @@ impl NotaApp {
         }
         if next {
             self.actions.push(Action::Send(Command::Next));
-        }
-    }
-
-    /// Поле «найти трек и включить волну по нему».
-    fn wave_by_track(&mut self, ui: &mut Ui) {
-        ui.add_space(20.0);
-        ui.label(RichText::new("Волна по треку").size(18.0).color(theme::text()));
-        ui.label(
-            RichText::new("Найди песню, и волна подберёт музыку, похожую на неё. Так же можно из меню трека в любом списке.")
-                .size(13.5)
-                .color(theme::text_weak()),
-        );
-        ui.add_space(6.0);
-        let enter = ui
-            .horizontal(|ui| {
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.wave.query).desired_width(320.0).hint_text("Название трека или исполнитель"),
-                );
-                let go = widgets::pill(ui, "Найти", false).clicked();
-                (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) || go
-            })
-            .inner;
-        if enter && !self.wave.query.trim().is_empty() && !self.wave.searching {
-            self.wave_search();
-        }
-        if self.wave.searching {
-            ui.label(RichText::new("Ищу…").color(theme::text_weak()));
-        }
-        let mut start = None;
-        for track in self.wave.found.iter().take(6) {
-            ui.horizontal(|ui| {
-                if widgets::pill(ui, "Включить", true).clicked() {
-                    start = Some(track.clone());
-                }
-                ui.label(RichText::new(format!("{} — {}", track.artist_line(), track.title)).color(theme::text()));
-            });
-        }
-        if let Some(track) = start {
-            self.wave.found.clear();
-            self.wave_start_track(&track);
-        }
-    }
-
-    pub(crate) fn wave_search(&mut self) {
-        self.wave.searching = true;
-        let (api, em, query) = (self.api.clone(), self.emitter(), self.wave.query.trim().to_owned());
-        self.rt.spawn(async move {
-            let result = api.search(&query).await.map(|r| r.tracks).map_err(Failure::from);
-            em.send(Msg::WaveFound(result));
-        });
-    }
-
-    pub(crate) fn on_wave_found(&mut self, result: Result<Vec<ym_api::Track>, Failure>) {
-        self.wave.searching = false;
-        match result {
-            Ok(tracks) => {
-                self.wave.found = tracks.into_iter().filter(|t| t.available).take(6).collect();
-                if self.wave.found.is_empty() {
-                    self.toast("Ничего не нашлось", false);
-                }
-            }
-            Err(failure) => {
-                if let Some(text) = self.fail(failure) {
-                    self.toast(format!("Поиск: {text}"), true);
-                }
-            }
         }
     }
 }
