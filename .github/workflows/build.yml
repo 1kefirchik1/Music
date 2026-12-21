@@ -56,20 +56,13 @@ jobs:
           name: Nota-Setup
           path: installer/Output/Nota-Setup.exe
 
-      - name: Сохранить nota.exe (без установки)
-        uses: actions/upload-artifact@v4
-        with:
-          name: Nota-portable
-          path: target/release/nota.exe
-
-      # При теге вида v0.1.0 файлы прикладываются к релизу на странице репозитория.
+      # При теге вида v0.3.0 установщик прикладывается к релизу на странице репозитория.
       - name: Выпустить релиз
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             installer/Output/Nota-Setup.exe
-            target/release/nota.exe
 
       # Необязательно: сообщение друзьям в Discord. Нужен секрет DISCORD_WEBHOOK
       # (Settings -> Secrets and variables -> Actions). Без него шаг пропускается.
