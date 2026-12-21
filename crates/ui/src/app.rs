@@ -170,6 +170,8 @@ pub(crate) enum Action {
     WaveFromTrack(Box<Track>),
     WaveSetting(usize, &'static str),
     WaveShake,
+    WaveAnime,
+    WaveLikes,
     WaveReset,
     SetStyle(Style),
     PickImage(Kind),
@@ -811,6 +813,8 @@ impl NotaApp {
             Action::WaveFromTrack(track) => self.wave_start_track(&track),
             Action::WaveSetting(index, value) => self.wave_set(index, value),
             Action::WaveShake => self.wave_shake(),
+            Action::WaveAnime => self.wave_anime(),
+            Action::WaveLikes => self.wave_likes(),
             Action::WaveReset => self.wave_reset(),
             Action::SetStyle(style) => {
                 theme::set_style(&self.ctx, style);

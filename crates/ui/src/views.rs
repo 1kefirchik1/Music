@@ -402,10 +402,8 @@ impl NotaApp {
                 }
             }
             let text_w = rect.width() - 52.0 - 34.0;
-            let badge = self.settings.badge.as_str();
-            let picture = !badge.is_empty() && crate::badges::has_image(ui.ctx(), badge);
-            let shown = if badge.is_empty() || picture { account.login.clone() } else { format!("{} {badge}", account.login) };
-            let name = crate::list::fit(ui.painter(), &shown, FontId::proportional(14.5), theme::text(), if picture { text_w - 24.0 } else { text_w });
+            let shown = if self.settings.badge.is_empty() { account.login.clone() } else { format!("{} {}", account.login, self.settings.badge) };
+            let name = crate::list::fit(ui.painter(), &shown, FontId::proportional(14.5), theme::text(), text_w);
             let (plus, color) = if account.has_plus {
                 ("Подписка Плюс", theme::accent())
             } else {
@@ -415,9 +413,6 @@ impl NotaApp {
             let x = rect.left() + 52.0;
             let top = rect.center().y - (name.size().y + sub.size().y + 2.0) / 2.0;
             let name_h = name.size().y;
-            if picture {
-                crate::badges::paint(ui.ctx(), ui.painter(), badge, pos2(x + name.size().x + 14.0, top + name_h / 2.0), 18.0);
-            }
             ui.painter().galley(pos2(x, top), name, theme::text());
             ui.painter().galley(pos2(x, top + name_h + 2.0), sub, color);
             icons::more(ui.painter(), pos2(rect.right() - 18.0, rect.center().y), 18.0, theme::text_weak());

@@ -42,6 +42,8 @@ pub(crate) struct WaveState {
     first_track: Option<String>,
     /// Откуда берётся радио: «user:onyourwave» или «track:ID».
     pub station: String,
+    /// Откуда волна: 0 — обычная, 1 — по треку, 2 — аниме, 3 — по любимым трекам.
+    pub source: u8,
     /// Подпись, если волна запущена по треку.
     pub label: Option<String>,
     /// Пояснение, если радио работает в запасном режиме.
@@ -73,11 +75,39 @@ impl WaveState {
 
 impl NotaApp {
     pub(crate) fn wave_start(&mut self) {
+        self.wave.source = 0;
         self.wave_begin(WAVE_STATION.to_owned(), None);
+    }
+
+    /// Волна по аниме-музыке.
+    pub(crate) fn wave_anime(&mut self) {
+        self.wave.source = 2;
+        self.wave_begin("genre:anime".to_owned(), Some("Аниме".to_owned()));
+        self.toast("Волна: аниме", false);
+    }
+
+    /// Волна по случайному любимому треку; «Встряхнуть» берёт другой.
+    pub(crate) fn wave_likes(&mut self) {
+        if self.liked_ids.is_empty() {
+            if matches!(self.liked, crate::app::Loadable::Idle | crate::app::Loadable::Failed(_)) {
+                self.load_liked();
+            }
+            self.toast("Загружаю любимые треки. Нажми ещё раз через пару секунд.", false);
+            return;
+        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos() as usize);
+        let Some(id) = self.liked_ids.iter().nth(nanos % self.liked_ids.len()).cloned() else { return };
+        let label = match &self.liked {
+            crate::app::Loadable::Ready(list) => list.iter().find(|t| t.id == id).map(|t| format!("{} — {}", t.artist_line(), t.title)),
+            _ => None,
+        };
+        self.wave.source = 3;
+        self.wave_begin(format!("track:{id}"), Some(label.unwrap_or_else(|| "любимые треки".to_owned())));
     }
 
     pub(crate) fn wave_start_track(&mut self, track: &ym_api::Track) {
         let label = format!("{} — {}", track.artist_line(), track.title);
+        self.wave.source = 1;
         self.wave_begin(format!("track:{}", track.id), Some(label));
         self.navigate(crate::app::View::Wave, false);
     }
@@ -126,7 +156,9 @@ impl NotaApp {
 
     /// «Встряхнуть»: подобрать будущие треки заново (или просто включить волну).
     pub(crate) fn wave_shake(&mut self) {
-        if self.wave.active {
+        if self.wave.active && self.wave.source == 3 {
+            self.wave_likes();
+        } else if self.wave.active {
             self.wave_restart();
             self.toast("Волна встряхнута: подбираем новые треки", false);
         } else {
@@ -140,12 +172,8 @@ impl NotaApp {
         (s.mood, s.diversity, s.language) = ("all".to_owned(), "default".to_owned(), "any".to_owned());
         self.settings.wave = [s.mood.clone(), s.diversity.clone(), s.language.clone()];
         self.settings_dirty();
-        if self.wave.active {
-            self.wave_restart();
-            self.toast("Волна вернулась к привычному", false);
-        } else {
-            self.wave_start();
-        }
+        self.wave_start();
+        self.toast("Обычная волна с обычными настройками", false);
     }
 
     /// Просит у сервиса порцию треков. `save_settings` — сначала отправить настройки станции.
@@ -339,7 +367,17 @@ impl NotaApp {
                     ui.add_space(20.0);
                     self.wave_chips(ui, "Настроение", 0, &MOODS);
                     self.wave_chips(ui, "Новизна", 1, &DIVERSITY);
-                    self.wave_chips(ui, "Язык", 2, &LANGUAGES);
+                    ui.horizontal_wrapped(|ui| {
+                        if widgets::pill(ui, "Обычная волна", self.wave.source == 0 && active).clicked() {
+                            self.actions.push(Action::WaveReset);
+                        }
+                        if widgets::pill(ui, "Аниме", self.wave.source == 2 && active).clicked() {
+                            self.actions.push(Action::WaveAnime);
+                        }
+                        if widgets::pill(ui, "По любимым трекам", self.wave.source == 3 && active).clicked() {
+                            self.actions.push(Action::WaveLikes);
+                        }
+                    });
                     ui.add_space(2.0);
                     ui.label(
                         RichText::new("Настройки применяются сразу: следующие треки подберутся заново.")
@@ -361,18 +399,18 @@ impl NotaApp {
         let time = ui.input(|i| i.time) as f32;
         ui.ctx().request_repaint_after(Duration::from_millis(50));
         let painter = ui.painter_at(rect);
-        let hue = egui::ecolor::Hsva::from(theme::accent()).h;
+        let look = wave_look(0.0);
         let drift = |k: f32| vec2((time * 0.3 + k).sin() * 40.0, (time * 0.23 + k * 2.0).cos() * 26.0);
         let c = rect.center();
         glow_card(
             &painter,
             rect,
             theme::r(26.0),
-            egui::Color32::from_rgb(6, 6, 8),
+            look.base,
             &[
-                (c + vec2(width * 0.2, -90.0) + drift(0.0), height * 0.9, hue_color(hue, 190)),
-                (c + vec2(-width * 0.05, 120.0) + drift(2.0), height * 0.7, hue_color(hue - 0.07, 150)),
-                (c + vec2(-width * 0.28, -60.0) + drift(4.0), height * 0.6, hue_color(hue + 0.62, 150)),
+                (c + vec2(width * 0.2, -90.0) + drift(0.0), height * 0.9, look.glows[0]),
+                (c + vec2(-width * 0.05, 120.0) + drift(2.0), height * 0.7, look.glows[1]),
+                (c + vec2(-width * 0.28, -60.0) + drift(4.0), height * 0.6, look.glows[2]),
             ],
         );
 
@@ -382,10 +420,10 @@ impl NotaApp {
             Align2::LEFT_CENTER,
             if active { "Играет волна" } else { "Бесконечная музыка под твой вкус" },
             FontId::proportional(13.5),
-            egui::Color32::from_white_alpha(215),
+            look.ink.gamma_multiply(0.84),
         );
 
-        let white = egui::Color32::WHITE;
+        let white = look.ink;
         // Заголовок подгоняется под ширину карточки, чтобы не упираться в края.
         let mut size = 84.0;
         let galley = loop {
@@ -407,7 +445,7 @@ impl NotaApp {
         } else {
             "Сервис подбирает треки и учитывает, что ты пропускаешь".to_owned()
         };
-        let galley = crate::list::fit(&painter, &caption, FontId::proportional(15.0), egui::Color32::from_white_alpha(200), width - 48.0);
+        let galley = crate::list::fit(&painter, &caption, FontId::proportional(15.0), look.ink.gamma_multiply(0.78), width - 48.0);
         painter.galley(pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 212.0), galley, white);
 
         let center = pos2(rect.center().x, rect.top() + 300.0);
@@ -439,20 +477,24 @@ impl NotaApp {
         enum Kind {
             Shake,
             Reset,
+            Anime,
+            Likes,
             Set(usize, &'static str),
         }
         let s = self.wave.settings.clone();
-        let mut items: Vec<(Kind, &str, &str, bool)> = vec![(Kind::Shake, "", "Встряхнуть Мою волну", false)];
+        let source = if self.wave.active { self.wave.source } else { 0 };
+        // (действие, подпись сверху, название, выбрано ли, значок)
+        let mut items: Vec<(Kind, &str, &str, bool, &str)> = vec![(Kind::Shake, "", "Встряхнуть Мою волну", false, "shake")];
         for (value, label) in MOODS {
-            items.push((Kind::Set(0, value), "Настроение", label, s.mood == value));
+            items.push((Kind::Set(0, value), "Настроение", label, s.mood == value, mood_icon(value)));
         }
         for (value, label) in DIVERSITY {
-            items.push((Kind::Set(1, value), "Новизна", label, s.diversity == value));
+            items.push((Kind::Set(1, value), "Новизна", label, s.diversity == value, diversity_icon(value)));
         }
-        for (value, label) in LANGUAGES {
-            items.push((Kind::Set(2, value), "Язык", label, s.language == value));
-        }
-        items.push((Kind::Reset, "", "Назад к привычному", false));
+        // Стрелка назад разделяет настройки и источники и возвращает обычную волну.
+        items.push((Kind::Reset, "", "Обычная волна", source == 0 && self.wave.active, "reset"));
+        items.push((Kind::Anime, "Источник", "Аниме", source == 2, "anime"));
+        items.push((Kind::Likes, "Источник", "По любимым трекам", source == 3, "likes"));
 
         const PAD: f32 = 36.0;
         let total = items.len() as f32 * STEP + 2.0 * PAD;
@@ -472,10 +514,9 @@ impl NotaApp {
         self.wave.wheel = self.wave.wheel.clamp(0.0, max_scroll);
 
         let painter = ui.painter_at(rect);
-        let time = ui.input(|i| i.time) as f32;
         let pointer = response.hover_pos();
         let mut clicked = None;
-        for (i, (_, caption, label, selected)) in items.iter().enumerate() {
+        for (i, (_, caption, label, selected, icon)) in items.iter().enumerate() {
             let top = rect.top() + PAD + i as f32 * STEP - self.wave.wheel;
             let row = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), STEP));
             if row.bottom() < rect.top() || row.top() > rect.bottom() {
@@ -485,24 +526,16 @@ impl NotaApp {
             let edge = (row.center().y - rect.top()).min(rect.bottom() - row.center().y);
             let fade = (edge / 70.0).clamp(0.12, 1.0);
             let hovered = pointer.is_some_and(|p| row.contains(p));
-            let seed = label.bytes().fold(11u32, |h, b| h.wrapping_mul(33).wrapping_add(u32::from(b)));
-            let hue = (seed % 360) as f32 / 360.0;
             let center = pos2(row.left() + 40.0, row.center().y);
-            let lively = if *selected || hovered { 1.0 } else { 0.55 };
-            let color = hue_color(hue, (255.0 * fade * lively) as u8);
-            // Абстрактное «пятно» с медленно плывущими краями; у каждого параметра своя форма.
-            let phase = (seed % 97) as f32;
-            let points: Vec<egui::Pos2> = (0..44)
-                .map(|k| {
-                    let a = k as f32 / 44.0 * std::f32::consts::TAU;
-                    let wobble = 1.0 + 0.11 * (a * 3.0 + phase + time * 0.6).sin() + 0.05 * (a * 5.0 + phase * 0.7).cos();
-                    center + vec2(a.cos(), a.sin()) * 27.0 * wobble
-                })
-                .collect();
-            fill_blob(&painter, center, &points, color);
+            let lively = if *selected || hovered { 1.0 } else { 0.7 };
+            // Круглая подложка, а в ней линейный значок в цветах темы.
+            let disc = if *selected { theme::accent().gamma_multiply(0.22 * fade) } else { theme::overlay((20.0 * lively * fade) as u8) };
+            painter.circle_filled(center, 28.0, disc);
             if *selected {
-                painter.circle_stroke(center, 33.0, Stroke::new(2.0, theme::accent().gamma_multiply(fade)));
+                painter.circle_stroke(center, 28.0, Stroke::new(2.0, theme::accent().gamma_multiply(fade)));
             }
+            let ink = if *selected { theme::accent() } else if hovered { theme::text() } else { theme::text_weak() };
+            wheel_icon(&painter, icon, center, 13.0, ink.gamma_multiply(fade));
             let x = row.left() + 86.0;
             let width = row.right() - x - 6.0;
             let main = if *selected { theme::accent() } else if hovered { theme::text() } else { theme::text_weak() };
@@ -529,6 +562,8 @@ impl NotaApp {
             match items[i].0 {
                 Kind::Shake => self.actions.push(Action::WaveShake),
                 Kind::Reset => self.actions.push(Action::WaveReset),
+                Kind::Anime => self.actions.push(Action::WaveAnime),
+                Kind::Likes => self.actions.push(Action::WaveLikes),
                 Kind::Set(index, value) => self.actions.push(Action::WaveSetting(index, value)),
             }
         }
@@ -629,29 +664,153 @@ fn glow_card(painter: &egui::Painter, rect: Rect, radius: f32, base: egui::Color
     painter.add(Shape::mesh(mesh));
 }
 
-/// Заливает пятно веером от центра: форма может быть вогнутой, а край сглаживается прозрачным ободком.
-fn fill_blob(painter: &egui::Painter, center: egui::Pos2, points: &[egui::Pos2], color: egui::Color32) {
-    let n = points.len() as u32;
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(center, color);
-    for &p in points {
-        mesh.colored_vertex(p, color);
-    }
-    for &p in points {
-        mesh.colored_vertex(p + (p - center).normalized(), egui::Color32::TRANSPARENT);
-    }
-    for i in 0..n {
-        let (a, b) = (1 + i, 1 + (i + 1) % n);
-        mesh.add_triangle(0, a, b);
-        mesh.add_triangle(a, b, 1 + n + i);
-        mesh.add_triangle(b, 1 + n + i, 1 + n + (i + 1) % n);
-    }
-    painter.add(Shape::mesh(mesh));
+/// Цвета карточки волны берутся из текущей темы, в том числе из своей.
+struct WaveLook {
+    base: egui::Color32,
+    glows: [egui::Color32; 3],
+    ink: egui::Color32,
+    light: bool,
 }
 
-fn hue_color(h: f32, alpha: u8) -> egui::Color32 {
-    let c: egui::Color32 = egui::ecolor::Hsva::new(h.rem_euclid(1.0), 0.85, 1.0, 1.0).into();
-    egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+fn wave_look(shift: f32) -> WaveLook {
+    let p = theme::p();
+    let accent = egui::ecolor::Hsva::from(theme::accent());
+    let turn = |d: f32, alpha: u8| {
+        let mut c = accent;
+        c.h = (c.h + d).rem_euclid(1.0);
+        let c: egui::Color32 = c.into();
+        egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+    };
+    let bg = egui::Color32::from_rgb(p.bg.r(), p.bg.g(), p.bg.b());
+    let (base, ink) = if p.light {
+        (bg, egui::Color32::from_rgb(0x1B, 0x1B, 0x22))
+    } else {
+        (bg.gamma_multiply(0.55), egui::Color32::WHITE)
+    };
+    WaveLook { base, glows: [turn(shift, 200), turn(shift - 0.06, 170), turn(shift + 0.07, 150)], ink, light: p.light }
+}
+
+fn pill_fill(look: &WaveLook, hover: bool) -> egui::Color32 {
+    let alpha = if hover { 160 } else { 120 };
+    if look.light {
+        egui::Color32::from_white_alpha(alpha)
+    } else {
+        egui::Color32::from_black_alpha(alpha)
+    }
+}
+
+fn mood_icon(value: &str) -> &'static str {
+    match value {
+        "fun" => "fun",
+        "active" => "active",
+        "calm" => "calm",
+        "sad" => "sad",
+        _ => "any",
+    }
+}
+
+fn diversity_icon(value: &str) -> &'static str {
+    match value {
+        "favorite" => "favorite",
+        "popular" => "popular",
+        "discover" => "discover",
+        _ => "default",
+    }
+}
+
+/// Линейные значки колеса. Координаты от -1 до 1, `r` — половина стороны в пикселях.
+fn wheel_icon(painter: &egui::Painter, name: &str, c: egui::Pos2, r: f32, col: egui::Color32) {
+    use std::f32::consts::{PI, TAU};
+    let pt = |x: f32, y: f32| c + vec2(x, y) * r;
+    let stroke = Stroke::new(1.8, col);
+    let line = |pts: Vec<egui::Pos2>, closed: bool| {
+        painter.add(if closed { Shape::closed_line(pts, stroke) } else { Shape::line(pts, stroke) });
+    };
+    let arc = |cx: f32, cy: f32, rad: f32, from: f32, to: f32| -> Vec<egui::Pos2> {
+        (0..=24)
+            .map(|k| {
+                let a = (from + (to - from) * k as f32 / 24.0).to_radians();
+                pt(cx + rad * a.cos(), cy + rad * a.sin())
+            })
+            .collect()
+    };
+    match name {
+        "shake" => icons::shuffle(painter, c, r * 1.6, col),
+        "any" => {
+            for (x, h) in [(-0.6, 0.4), (0.0, 0.95), (0.6, 0.65)] {
+                line(vec![pt(x, -h), pt(x, h)], false);
+            }
+        }
+        "fun" => {
+            painter.circle_stroke(c, r * 0.9, stroke);
+            for x in [-0.33, 0.33] {
+                painter.circle_filled(pt(x, -0.22), r * 0.1, col);
+            }
+            line(arc(0.0, 0.05, 0.5, 25.0, 155.0), false);
+        }
+        "active" => line(
+            vec![pt(0.25, -1.0), pt(-0.55, 0.15), pt(0.0, 0.15), pt(-0.25, 1.0), pt(0.55, -0.2), pt(0.0, -0.2)],
+            true,
+        ),
+        "calm" => {
+            for dy in [-0.35, 0.35] {
+                let pts = (0..=20).map(|k| {
+                    let x = -1.0 + 2.0 * k as f32 / 20.0;
+                    pt(x, dy + 0.25 * (x * PI * 1.5).sin())
+                });
+                line(pts.collect(), false);
+            }
+        }
+        "sad" => {
+            let mut pts = vec![pt(0.0, -1.0)];
+            pts.extend(arc(0.0, 0.3, 0.62, -35.0, 215.0));
+            line(pts, true);
+        }
+        "default" => {
+            painter.circle_stroke(c, r * 0.85, stroke);
+            painter.circle_filled(c, r * 0.22, col);
+        }
+        "favorite" => {
+            let pts = (0..48).map(|k| {
+                let t = k as f32 / 48.0 * TAU;
+                let x = 16.0 * t.sin().powi(3) / 17.0;
+                let y = -(13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos()) / 17.0;
+                pt(x, y * 0.95 + 0.05)
+            });
+            line(pts.collect(), true);
+        }
+        "popular" => {
+            line(vec![pt(-0.95, 0.55), pt(-0.3, -0.1), pt(0.15, 0.3), pt(0.9, -0.55)], false);
+            line(vec![pt(0.45, -0.55), pt(0.9, -0.55), pt(0.9, -0.1)], false);
+        }
+        "discover" => line(
+            vec![pt(0.0, -1.0), pt(0.22, -0.22), pt(1.0, 0.0), pt(0.22, 0.22), pt(0.0, 1.0), pt(-0.22, 0.22), pt(-1.0, 0.0), pt(-0.22, -0.22)],
+            true,
+        ),
+        "reset" => {
+            // Разворот: линия идёт вправо, делает петлю и возвращается влево со стрелкой.
+            let mut pts = vec![pt(-0.55, -0.5), pt(0.2, -0.5)];
+            pts.extend(arc(0.2, 0.0, 0.5, -90.0, 90.0));
+            pts.push(pt(-0.9, 0.5));
+            line(pts, false);
+            line(vec![pt(-0.2, -0.95), pt(-0.7, -0.5), pt(-0.2, -0.05)], false);
+        }
+        "anime" => {
+            for k in 0..5 {
+                let a = -PI / 2.0 + k as f32 * TAU / 5.0;
+                painter.circle_stroke(pt(0.5 * a.cos(), 0.5 * a.sin()), r * 0.38, stroke);
+            }
+            painter.circle_filled(c, r * 0.14, col);
+        }
+        "likes" => {
+            line(arc(0.0, 0.1, 0.8, 180.0, 360.0), false);
+            for x in [-0.8, 0.8] {
+                line(vec![pt(x, 0.1), pt(x, 0.45)], false);
+                painter.rect_filled(egui::Rect::from_center_size(pt(x, 0.5), vec2(r * 0.4, r * 0.7)), r * 0.15, col);
+            }
+        }
+        _ => {}
+    }
 }
 
 impl NotaApp {
@@ -666,7 +825,8 @@ impl NotaApp {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
         }
         let seed = track.as_ref().map_or(0, |t| t.id.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b))));
-        let hue = (seed % 360) as f32 / 360.0;
+        // Цвет берётся из темы, а трек лишь слегка сдвигает оттенок.
+        let look = wave_look(((seed % 100) as f32 / 100.0 - 0.5) * 0.12);
         let painter = ui.painter_at(rect);
         let radius = theme::r(26.0);
         // Пятна цвета медленно плывут, пока музыка играет.
@@ -676,18 +836,24 @@ impl NotaApp {
             &painter,
             rect,
             radius,
-            egui::Color32::from_rgb(6, 6, 8),
+            look.base,
             &[
-                (c + vec2(0.0, -70.0) + drift(0.0), height * 0.62, hue_color(hue, 235)),
-                (c + vec2(-width * 0.12, -20.0) + drift(2.0), height * 0.46, hue_color(hue + 0.52, 200)),
-                (c + vec2(width * 0.14, -90.0) + drift(4.0), height * 0.42, hue_color(hue + 0.14, 215)),
+                (c + vec2(0.0, -70.0) + drift(0.0), height * 0.62, look.glows[0]),
+                (c + vec2(-width * 0.12, -20.0) + drift(2.0), height * 0.46, look.glows[1]),
+                (c + vec2(width * 0.14, -90.0) + drift(4.0), height * 0.42, look.glows[2]),
             ],
         );
 
         // Подписи сверху.
         let mut top = rect.top() + 16.0;
         if let Some(label) = &self.wave.label {
-            painter.text(pos2(rect.left() + 20.0, top + 8.0), Align2::LEFT_CENTER, format!("Волна по треку: {label}"), FontId::proportional(13.5), egui::Color32::from_white_alpha(210));
+            let text = match self.wave.source {
+                1 => format!("Волна по треку: {label}"),
+                3 => format!("Волна по любимому: {label}"),
+                _ => format!("Волна: {label}"),
+            };
+            let galley = crate::list::fit(&painter, &text, FontId::proportional(13.5), look.ink.gamma_multiply(0.82), width - 250.0);
+            painter.galley(pos2(rect.left() + 20.0, top + 8.0 - galley.size().y / 2.0), galley, look.ink);
             top += 22.0;
         }
         if let Some(note) = &self.wave.note {
@@ -696,7 +862,7 @@ impl NotaApp {
         if self.wave.label.is_some() {
             let back = Rect::from_center_size(pos2(rect.right() - 110.0, rect.top() + 24.0), vec2(190.0, 30.0));
             let hit = ui.interact(back, ui.scope_id().with("wave-back"), Sense::click());
-            let fill = if hit.hovered() { egui::Color32::from_white_alpha(46) } else { egui::Color32::from_white_alpha(26) };
+            let fill = if hit.hovered() { look.ink.gamma_multiply(0.18) } else { look.ink.gamma_multiply(0.10) };
             painter.rect_filled(back, 15.0, fill);
             painter.text(back.center(), Align2::CENTER_CENTER, "Обычная волна", FontId::proportional(13.5), theme::accent());
             if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -711,7 +877,7 @@ impl NotaApp {
         }
         .to_uppercase();
         let mut size = 92.0;
-        let white = egui::Color32::WHITE;
+        let white = look.ink;
         let galley = loop {
             let galley = painter.layout_no_wrap(name.clone(), FontId::proportional(size), white);
             if galley.size().x <= width - 56.0 || size <= 26.0 {
@@ -735,16 +901,16 @@ impl NotaApp {
         // Название трека и сердце.
         let pill_w = (width - 140.0).clamp(220.0, 440.0);
         let pill = Rect::from_center_size(pos2(rect.center().x - 24.0, rect.top() + 352.0), vec2(pill_w, 48.0));
-        painter.rect_filled(pill, 24.0, egui::Color32::from_black_alpha(120));
+        painter.rect_filled(pill, 24.0, pill_fill(&look, false));
         let title = track.as_ref().map_or("Подбираем треки…".to_owned(), |t| t.title.clone());
-        let galley = crate::list::fit(&painter, &title, FontId::proportional(16.0), egui::Color32::from_white_alpha(235), pill_w - 36.0);
+        let galley = crate::list::fit(&painter, &title, FontId::proportional(16.0), look.ink.gamma_multiply(0.92), pill_w - 36.0);
         painter.galley(pos2(pill.center().x - galley.size().x / 2.0, pill.center().y - galley.size().y / 2.0), galley, white);
         if let Some(track) = &track {
             let liked = self.liked_ids.contains(&track.id);
             let heart = Rect::from_center_size(pos2(pill.right() + 30.0, pill.center().y), vec2(48.0, 48.0));
             let hit = ui.interact(heart, ui.scope_id().with("wave-heart"), Sense::click());
-            painter.circle_filled(heart.center(), 24.0, egui::Color32::from_black_alpha(if hit.hovered() { 160 } else { 120 }));
-            let color = if liked { theme::heart() } else { egui::Color32::from_white_alpha(220) };
+            painter.circle_filled(heart.center(), 24.0, pill_fill(&look, hit.hovered()));
+            let color = if liked { theme::heart() } else { look.ink.gamma_multiply(0.86) };
             icons::heart(&painter, heart.center(), 22.0, color, liked);
             if hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.actions.push(Action::Like { track: (**track).clone(), liked: !liked });
@@ -758,7 +924,7 @@ impl NotaApp {
             let hit = ui.interact(area, ui.scope_id().with(name), Sense::click());
             (hit.hovered(), hit.on_hover_cursor(egui::CursorIcon::PointingHand).clicked())
         };
-        let dim = egui::Color32::from_white_alpha(200);
+        let dim = look.ink.gamma_multiply(0.78);
         let (_, prev) = button(ui, pos2(rect.center().x - 96.0, y), 48.0, "wave-prev");
         icons::prev(&painter, pos2(rect.center().x - 96.0, y), 26.0, dim);
         let (hover, toggle) = button(ui, pos2(rect.center().x, y), 68.0, "wave-play");

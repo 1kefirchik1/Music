@@ -240,16 +240,8 @@ impl NotaApp {
                 let text_x = avatar.right() + 18.0;
                 let name = account.as_ref().map_or("Гость", |a| a.login.as_str());
                 let painter = ui.painter();
-                let badge = self.settings.badge.as_str();
-                let picture = !badge.is_empty() && crate::badges::has_image(ui.ctx(), badge);
-                let shown = if badge.is_empty() || picture { name.to_owned() } else { format!("{name} {badge}") };
-                let galley = painter.layout_no_wrap(shown, FontId::proportional(26.0), theme::text());
-                let line = galley.size();
-                let at = pos2(text_x, banner.bottom() + 14.0);
-                painter.galley(at, galley, theme::text());
-                if picture {
-                    crate::badges::paint(ui.ctx(), painter, badge, pos2(at.x + line.x + 20.0, at.y + line.y / 2.0), 30.0);
-                }
+                let shown = if self.settings.badge.is_empty() { name.to_owned() } else { format!("{name} {}", self.settings.badge) };
+                painter.text(pos2(text_x, banner.bottom() + 14.0), Align2::LEFT_TOP, shown, FontId::proportional(26.0), theme::text());
                 let (plus, color) = match &account {
                     Some(a) if a.has_plus => ("Подписка Плюс", theme::accent()),
                     Some(_) => ("Без подписки: отрывки", theme::warn()),
@@ -487,9 +479,7 @@ impl NotaApp {
                     };
                     ui.painter().rect_filled(rect, theme::r(17.0), fill);
                     let color = if selected { theme::on_button() } else { theme::text() };
-                    if !crate::badges::paint(ui.ctx(), ui.painter(), badge, rect.center(), 24.0) {
-                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, *badge, FontId::proportional(18.0), color);
-                    }
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, *badge, FontId::proportional(18.0), color);
                     if response.on_hover_text(*name).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !selected {
                         pick = Some(badge);
                     }
