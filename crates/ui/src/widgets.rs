@@ -203,3 +203,23 @@ pub fn tab(ui: &mut Ui, text: &str, selected: bool) -> Response {
     }
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
+
+/// Ползунок, нарисованный по цветам приложения. Возвращает `(значение изменилось, ползунок отпущен)`.
+pub fn bar_slider(ui: &mut Ui, width: f32, value: &mut f32, min: f32, max: f32) -> (bool, bool) {
+    let (bar, resp) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click_and_drag());
+    let mut changed = false;
+    if resp.is_pointer_button_down_on() || resp.dragged() || resp.clicked() {
+        if let Some(p) = resp.interact_pointer_pos() {
+            let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+            let new = min + t * (max - min);
+            changed = (new - *value).abs() > f32::EPSILON;
+            *value = new;
+        }
+    }
+    let t = ((*value - min) / (max - min)).clamp(0.0, 1.0);
+    let rail = Rect::from_center_size(bar.center(), vec2(bar.width(), 4.0));
+    ui.painter().rect_filled(rail, 2.0, theme::overlay(40));
+    ui.painter().rect_filled(Rect::from_min_max(rail.min, pos2(rail.left() + rail.width() * t, rail.bottom())), 2.0, theme::accent());
+    ui.painter().circle_filled(pos2(rail.left() + rail.width() * t, bar.center().y), 8.0, theme::accent());
+    (changed, resp.drag_stopped() || resp.clicked())
+}

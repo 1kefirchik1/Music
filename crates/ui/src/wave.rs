@@ -50,6 +50,7 @@ pub(crate) struct WaveState {
     pub note: Option<String>,
     /// Прокрутка колеса параметров, пикселей от верха списка.
     wheel: f32,
+    wheel_target: f32,
     /// Поиск трека для волны.
     /// Очередь отчётов: уходят по одному и в том порядке, в каком случились.
     reports: Option<tokio::sync::mpsc::UnboundedSender<(String, WaveEvent)>>,
@@ -504,31 +505,40 @@ impl NotaApp {
         const INSET: f32 = 56.0;
         let period = items.len() as f32 * STEP;
         let response = ui.interact(rect, ui.scope_id().with("wave-wheel"), Sense::click_and_drag());
+        // Цель вращения; само колесо плавно догоняет её, поэтому ход мягкий.
         let mut moved = response.dragged();
         if response.hovered() {
             let delta = ui.input(|i| i.smooth_scroll_delta.y);
             if delta != 0.0 {
-                self.wave.wheel -= delta;
+                self.wave.wheel_target -= delta * 0.8;
                 moved = true;
                 // Колесо забирает прокрутку себе, страница под ним стоит.
                 ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
             }
         }
         if response.dragged() {
-            self.wave.wheel -= response.drag_delta().y;
+            self.wave.wheel_target -= response.drag_delta().y;
         }
-        // Отпустили: колесо мягко доворачивается до ближайшего пункта.
-        if !moved {
-            let target = (self.wave.wheel / STEP).round() * STEP;
-            let diff = target - self.wave.wheel;
-            if diff.abs() > 0.4 {
-                self.wave.wheel += diff * 0.22;
-                ui.ctx().request_repaint();
-            } else {
-                self.wave.wheel = target;
-            }
+        // Отпустили: цель встаёт на ближайший пункт.
+        if !moved && !response.is_pointer_button_down_on() {
+            self.wave.wheel_target = (self.wave.wheel_target / STEP).round() * STEP;
         }
-        self.wave.wheel = self.wave.wheel.rem_euclid(period);
+        let dt = ui.input(|i| i.stable_dt).min(0.05);
+        let diff = self.wave.wheel_target - self.wave.wheel;
+        if diff.abs() > 0.05 {
+            // При перетаскивании колесо идёт за пальцем быстрее, при доводке — спокойнее.
+            let speed = if response.dragged() { 30.0 } else { 11.0 };
+            self.wave.wheel += diff * (1.0 - (-dt * speed).exp());
+            ui.ctx().request_repaint();
+        } else {
+            self.wave.wheel = self.wave.wheel_target;
+        }
+        // Чтобы числа не росли бесконечно, оборот вычитается из обоих значений сразу.
+        if self.wave.wheel_target.abs() > period * 20.0 {
+            let turns = (self.wave.wheel_target / period).floor() * period;
+            self.wave.wheel_target -= turns;
+            self.wave.wheel -= turns;
+        }
 
         let painter = ui.painter_at(rect);
         let pointer = response.hover_pos();

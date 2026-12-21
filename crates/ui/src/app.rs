@@ -133,7 +133,7 @@ pub(crate) enum Msg {
     UpdateDownloaded(Result<std::path::PathBuf, String>),
     Update { manual: bool, result: Result<Option<crate::update::UpdateInfo>, String> },
     Picked(Kind, Option<std::path::PathBuf>),
-    CropPreview(Kind, Result<([usize; 2], Vec<u8>), String>),
+    CropPreview(Kind, Result<crate::media::Preview, String>),
     IconPicked(Option<std::path::PathBuf>),
     IconChanged(Result<(), String>),
     TransferPicked(Option<std::path::PathBuf>),
@@ -1054,9 +1054,8 @@ impl eframe::App for NotaApp {
         crate::list::set_new_badge(self.settings.new_badge);
         self.draw_toast(ui);
         self.paint_drop_hint(&ctx);
-        if self.settings.snow && theme::style() == Style::Winter {
-            crate::season::paint_snow(&ctx);
-        }
+        crate::season::paint(&ctx, self.settings.season);
+        crate::media::set_gif_speed(self.settings.gif_speed);
         self.window_chrome(&ctx);
         self.window_edges(&ctx);
         self.run_actions();

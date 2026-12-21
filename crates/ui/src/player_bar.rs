@@ -42,9 +42,12 @@ impl NotaApp {
                 ui.label(RichText::new("Ничего не играет").color(theme::text_faint()));
                 return;
             };
-            ui.vertical(|ui| {
+            // Текст по вертикали посередине обложки.
+            ui.allocate_ui_with_layout(vec2(text_w, 60.0), Layout::top_down(Align::Min).with_main_justify(false).with_cross_justify(false), |ui| {
                 ui.set_width(text_w);
                 ui.spacing_mut().item_spacing.y = 3.0;
+                let used: f32 = 15.0 * 1.3 + 3.0 + 13.0 * 1.3;
+                ui.add_space(((60.0 - used) / 2.0).max(0.0));
                 let mut title = track.title.clone();
                 if let Some(version) = &track.version {
                     title.push_str(&format!(" ({version})"));

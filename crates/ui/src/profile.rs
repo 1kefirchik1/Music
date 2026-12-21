@@ -38,12 +38,17 @@ pub(crate) struct ProfileState {
     palette_slot: usize,
     /// Открытое окно выбора положения картинки.
     pub crop: Option<CropDialog>,
+    /// Строка поиска смайликов.
+    badge_query: String,
 }
 
 pub(crate) struct CropDialog {
     kind: Kind,
     crop: Crop,
     preview: Option<(egui::TextureHandle, f32)>,
+    frame: u32,
+    frames: u32,
+    frozen: bool,
 }
 
 impl Default for ProfileState {
@@ -55,6 +60,7 @@ impl Default for ProfileState {
             palette: [egui::ecolor::Hsva::new(0.0, 0.0, 0.0, 1.0); 2],
             palette_slot: 0,
             crop: None,
+            badge_query: String::new(),
         }
     }
 }
@@ -141,15 +147,20 @@ impl NotaApp {
     /// Открывает окно, где можно сдвинуть и приблизить картинку.
     pub(crate) fn open_crop(&mut self, kind: Kind) {
         let Some(name) = self.saved_name(kind).clone() else { return };
-        self.profile.crop = Some(CropDialog { kind, crop: self.settings.crops[kind.index()], preview: None });
+        let crop = self.settings.crops[kind.index()];
+        self.profile.crop = Some(CropDialog { kind, crop, preview: None, frame: crop.frame.unwrap_or(0), frames: 0, frozen: crop.frame.is_some() });
         let em = self.emitter();
-        std::thread::spawn(move || em.send(Msg::CropPreview(kind, media::preview(&name))));
+        let frame = crop.frame.unwrap_or(0);
+        std::thread::spawn(move || em.send(Msg::CropPreview(kind, media::preview(&name, frame, true))));
     }
 
-    pub(crate) fn on_crop_preview(&mut self, kind: Kind, result: Result<([usize; 2], Vec<u8>), String>) {
+    pub(crate) fn on_crop_preview(&mut self, kind: Kind, result: Result<media::Preview, String>) {
         let Some(dialog) = self.profile.crop.as_mut().filter(|d| d.kind == kind) else { return };
         match result {
-            Ok((size, rgba)) => {
+            Ok(media::Preview { size, rgba, frames }) => {
+                if frames > 0 {
+                    dialog.frames = frames;
+                }
                 let image = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
                 let tex = self.ctx.load_texture("crop-preview", image, egui::TextureOptions::LINEAR);
                 dialog.preview = Some((tex, size[0] as f32 / size[1] as f32));
@@ -167,6 +178,7 @@ impl NotaApp {
         let Some(dialog) = self.profile.crop.as_mut() else { return };
         let kind = dialog.kind;
         let (mut apply, mut cancel) = (false, false);
+        let mut reload_frame = None;
         egui::Window::new("crop-dialog")
             .title_bar(false)
             .collapsible(false)
@@ -227,17 +239,24 @@ impl NotaApp {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Размер  ").color(theme::text_weak()));
-                    let (bar, resp) = ui.allocate_exact_size(vec2(360.0, 22.0), Sense::click_and_drag());
-                    if let (true, Some(p)) = (resp.is_pointer_button_down_on() || resp.dragged() || resp.clicked(), resp.interact_pointer_pos()) {
-                        let t = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
-                        dialog.crop.zoom = 1.0 + t * (MAX_ZOOM - 1.0);
-                    }
-                    let t = (dialog.crop.zoom - 1.0) / (MAX_ZOOM - 1.0);
-                    let rail = Rect::from_center_size(bar.center(), vec2(bar.width(), 4.0));
-                    ui.painter().rect_filled(rail, 2.0, theme::overlay(40));
-                    ui.painter().rect_filled(Rect::from_min_max(rail.min, pos2(rail.left() + rail.width() * t, rail.bottom())), 2.0, theme::accent());
-                    ui.painter().circle_filled(pos2(rail.left() + rail.width() * t, bar.center().y), 8.0, theme::accent());
+                    widgets::bar_slider(ui, 360.0, &mut dialog.crop.zoom, 1.0, MAX_ZOOM);
                 });
+                if dialog.frames > 1 {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Кадр     ").color(theme::text_weak()));
+                        let mut frame = dialog.frame as f32;
+                        let (changed, released) = widgets::bar_slider(ui, 360.0, &mut frame, 0.0, (dialog.frames - 1) as f32);
+                        if changed {
+                            dialog.frame = frame.round() as u32;
+                        }
+                        if released {
+                            reload_frame = Some(dialog.frame);
+                        }
+                        ui.label(RichText::new(format!("{}/{}", dialog.frame + 1, dialog.frames)).color(theme::text_faint()));
+                    });
+                    ui.checkbox(&mut dialog.frozen, "Остановить GIF на этом кадре");
+                }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
@@ -255,8 +274,14 @@ impl NotaApp {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             cancel = true;
         }
+        if let (Some(frame), Some(name)) = (reload_frame, self.saved_name(kind).clone()) {
+            let em = self.emitter();
+            std::thread::spawn(move || em.send(Msg::CropPreview(kind, media::preview(&name, frame, false))));
+        }
+        let Some(dialog) = self.profile.crop.as_mut() else { return };
         if apply {
-            let crop = dialog.crop;
+            let mut crop = dialog.crop;
+            crop.frame = dialog.frozen.then_some(dialog.frame);
             self.profile.crop = None;
             if self.settings.crops[kind.index()] != crop {
                 self.settings.crops[kind.index()] = crop;
@@ -597,6 +622,18 @@ impl NotaApp {
         if animated && ui.checkbox(&mut self.settings.bg_anim, "Анимировать GIF на фоне").changed() {
             changed = true;
         }
+        if animated || self.profile.avatar.media().is_some_and(Media::animated) || self.profile.banner.media().is_some_and(Media::animated) {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Скорость GIF").color(theme::text_weak()));
+                let mut speed = self.settings.gif_speed;
+                let (moved, _) = widgets::bar_slider(ui, 240.0, &mut speed, 0.25, 3.0);
+                if moved {
+                    self.settings.gif_speed = (speed * 20.0).round() / 20.0;
+                    changed = true;
+                }
+                ui.label(RichText::new(format!("×{:.2}", self.settings.gif_speed)).color(theme::text_faint()));
+            });
+        }
         if animated {
             ui.label(
                 RichText::new("Анимированный фон заметно грузит процессор: на слабом компьютере лучше отключить.")
@@ -645,13 +682,30 @@ impl NotaApp {
             });
         };
         let current = self.settings.badge.clone();
-        egui::CollapsingHeader::new(RichText::new(format!("Аниме ({})", ANIME.len())).size(15.0).color(theme::text()))
-            .id_salt("badges-anime")
-            .default_open(true)
-            .show(ui, |ui| grid(ui, &ANIME, &current));
-        egui::CollapsingHeader::new(RichText::new(format!("Знаки и символы ({})", SYMBOLS.len())).size(15.0).color(theme::text()))
-            .id_salt("badges-symbols")
-            .show(ui, |ui| grid(ui, &SYMBOLS, &current));
+        ui.add(
+            egui::TextEdit::singleline(&mut self.profile.badge_query)
+                .hint_text("Поиск: название аниме по-русски, по-английски или сокращение")
+                .desired_width(420.0),
+        );
+        ui.add_space(8.0);
+        let query = self.profile.badge_query.clone();
+        if query.trim().is_empty() {
+            let shown: Vec<(&str, &str)> = ANIME.iter().map(|&(e, n, _)| (e, n)).collect();
+            egui::CollapsingHeader::new(RichText::new(format!("Аниме ({})", ANIME.len())).size(15.0).color(theme::text()))
+                .id_salt("badges-anime")
+                .default_open(true)
+                .show(ui, |ui| grid(ui, &shown, &current));
+            egui::CollapsingHeader::new(RichText::new(format!("Знаки и символы ({})", SYMBOLS.len())).size(15.0).color(theme::text()))
+                .id_salt("badges-symbols")
+                .show(ui, |ui| grid(ui, &SYMBOLS, &current));
+        } else {
+            let found: Vec<(&str, &str)> = ANIME.iter().filter(|&&(_, n, a)| crate::badges::matches(n, a, &query)).map(|&(e, n, _)| (e, n)).collect();
+            if found.is_empty() {
+                ui.label(RichText::new("Ничего не найдено").color(theme::text_weak()));
+            } else {
+                grid(ui, &found, &current);
+            }
+        }
         if let Some(badge) = pick {
             self.settings.badge = badge.to_owned();
             self.settings_dirty();
@@ -893,13 +947,19 @@ impl NotaApp {
                 }
             }
         });
-        if current == Style::Winter {
-            let mut snow = self.settings.snow;
-            if ui.checkbox(&mut snow, "Падающий снег").changed() {
-                self.settings.snow = snow;
-                self.settings_dirty();
+        ui.add_space(10.0);
+        ui.label(RichText::new("Время года").size(16.0).color(theme::text()));
+        ui.label(RichText::new("Эффект поверх окна: снег, листья, лепестки или светлячки. Стиль оформления не меняется.").size(12.5).color(theme::text_faint()));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            for (value, label) in crate::season::NAMES {
+                if widgets::pill(ui, label, self.settings.season == value).clicked() {
+                    self.settings.season = value;
+                    self.settings_dirty();
+                }
             }
-        }
+        });
         let mut cover = self.settings.cover_accent;
         if ui.checkbox(&mut cover, "Цвет акцента под обложку играющего трека").changed() {
             self.settings.cover_accent = cover;

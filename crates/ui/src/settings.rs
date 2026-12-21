@@ -29,8 +29,8 @@ pub struct Settings {
     pub mix_mode: u8,
     /// Подкрашивать акцент под обложку играющего трека.
     pub cover_accent: bool,
-    /// Падающий снег в стиле «Зима».
-    pub snow: bool,
+    /// Время года поверх окна: 0 — нет, 1 зима, 2 осень, 3 весна, 4 лето.
+    pub season: u8,
     /// Метка «новый» у свежих треков: 0 — выключена, 1–4 — вид.
     pub new_badge: u8,
     /// Смайлик рядом с ником (пусто — без него).
@@ -47,6 +47,8 @@ pub struct Settings {
     pub panel_opacity: f32,
     pub bg_dim: f32,
     pub bg_anim: bool,
+    /// Скорость GIF везде: 1.0 — как в файле.
+    pub gif_speed: f32,
     /// Положение аватара, баннера и фона (в таком порядке).
     pub crops: [crate::media::Crop; 3],
     /// Эквалайзер и прочая обработка звука.
@@ -99,7 +101,7 @@ impl Default for Settings {
             mix_b: [0x4E, 0xE3, 0xB5],
             mix_mode: 0,
             cover_accent: false,
-            snow: true,
+            season: 0,
             new_badge: 1,
             badge: String::new(),
             hotkeys: true,
@@ -110,6 +112,7 @@ impl Default for Settings {
             panel_opacity: 0.78,
             bg_dim: 0.3,
             crops: [crate::media::Crop::default(); 3],
+            gif_speed: 1.0,
             bg_anim: true,
             sound: SoundSettings::default(),
         }

@@ -15,14 +15,12 @@ pub enum Style {
     Ocean,
     Hybrid,
     Sun,
-    /// Новогодний: ночная синева, красный и золото, снег.
-    Winter,
     /// Палитра собирается из двух цветов, выбранных пользователем.
     Custom,
 }
 
 impl Style {
-    pub const ALL: [Style; 9] = [
+    pub const ALL: [Style; 8] = [
         Style::Nota,
         Style::Sunset,
         Style::Neon,
@@ -30,7 +28,6 @@ impl Style {
         Style::Ocean,
         Style::Hybrid,
         Style::Sun,
-        Style::Winter,
         Style::Custom,
     ];
 
@@ -43,7 +40,6 @@ impl Style {
             Style::Ocean => "ocean",
             Style::Hybrid => "hybrid",
             Style::Sun => "sun",
-            Style::Winter => "winter",
             Style::Custom => "custom",
         }
     }
@@ -57,7 +53,6 @@ impl Style {
             Style::Ocean => "Океан",
             Style::Hybrid => "Гибрид",
             Style::Sun => "Солнце",
-            Style::Winter => "Зима",
             Style::Custom => "Своя",
         }
     }
@@ -71,7 +66,6 @@ impl Style {
             Style::Ocean => "глубокий синий, мята",
             Style::Hybrid => "плавающие панели, лайм",
             Style::Sun => "графит, жёлтый",
-            Style::Winter => "новогодний, снег",
             Style::Custom => "свои два цвета",
         }
     }
@@ -125,7 +119,7 @@ const fn c(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-static PALETTES: [Palette; 9] = [
+static PALETTES: [Palette; 8] = [
     // Нота
     Palette {
         light: false, floating: false, round: 1.0, canvas: c(0x121217),
@@ -181,14 +175,6 @@ static PALETTES: [Palette; 9] = [
         selected: c(0x2B2B2B), accent: c(0xFFE500), accent_hover: c(0xFFEE55), accent_dark: c(0xE6CE00),
         on_accent: c(0x141100), text: c(0xF5F5F5), text_weak: c(0xBABABA), text_faint: c(0x959595),
         heart: c(0xFF5470), danger: c(0xFF6E6E), warn: c(0xFFB44D),
-    },
-    // Зима: ночная синева, красный акцент и золотые сердечки
-    Palette {
-        light: false, floating: false, round: 1.2, canvas: c(0x0B1A26),
-        bg: c(0x0B1A26), sidebar: c(0x07121B), bar: c(0x0F2230), card: c(0x142B3C), hover: c(0x1B3649),
-        selected: c(0x3A2230), accent: c(0xFF5C6C), accent_hover: c(0xFF7F8B), accent_dark: c(0xD9404F),
-        on_accent: c(0xFFFFFF), text: c(0xF1F7FB), text_weak: c(0xB4C7D4), text_faint: c(0x8CA2B2),
-        heart: c(0xFFD166), danger: c(0xFF7A7A), warn: c(0xFFC261),
     },
     // Своя (запасная, пока не собрана)
     Palette {

@@ -32,15 +32,28 @@ pub struct Crop {
     pub x: f32,
     pub y: f32,
     pub zoom: f32,
+    /// Номер кадра GIF, на котором картинка остановлена; `None` — GIF играет.
+    pub frame: Option<u32>,
 }
 
 impl Default for Crop {
     fn default() -> Self {
-        Self { x: 0.5, y: 0.5, zoom: 1.0 }
+        Self { x: 0.5, y: 0.5, zoom: 1.0, frame: None }
     }
 }
 
 pub const MAX_ZOOM: f32 = 4.0;
+
+static GIF_SPEED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// Скорость всех GIF: 1.0 — как в файле.
+pub fn set_gif_speed(speed: f32) {
+    GIF_SPEED.store(speed.clamp(0.1, 4.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+fn gif_speed() -> f32 {
+    f32::from_bits(GIF_SPEED.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// Какая часть картинки (в долях 0–1) видна в рамке с пропорциями `frame_aspect`.
 pub fn crop_uv(image_aspect: f32, frame_aspect: f32, crop: Crop) -> egui::Rect {
@@ -140,18 +153,41 @@ pub fn load(kind: Kind, name: &str, crop: Crop) -> Result<Decoded, String> {
     decode(kind, &path, crop)
 }
 
-/// Уменьшенная копия всей картинки (первый кадр у GIF) для окна выбора положения.
-pub fn preview(name: &str) -> Result<([usize; 2], Vec<u8>), String> {
+/// Уменьшенная копия картинки для окна выбора положения.
+pub struct Preview {
+    pub size: [usize; 2],
+    pub rgba: Vec<u8>,
+    /// Число кадров GIF (0, если считать не просили или это не GIF).
+    pub frames: u32,
+}
+
+/// Кадр `frame` картинки (у обычных картинок — она сама). `count` — посчитать кадры GIF.
+pub fn preview(name: &str, frame: u32, count: bool) -> Result<Preview, String> {
     if name.contains(['/', '\\']) || name.contains("..") {
         return Err("недопустимое имя файла".into());
     }
     let path = profile_dir().ok_or("не найдена папка настроек")?.join(name);
-    let img = match image::open(&path) {
-        Ok(img) => img,
-        Err(e) => return Err(format!("не получилось прочитать картинку: {e}")),
+    let mut head = [0u8; 6];
+    let read = std::fs::File::open(&path).and_then(|mut f| f.read(&mut head)).map_err(|e| format!("файл не открылся: {e}"))?;
+    let (img, frames) = if read == 6 && &head[..4] == b"GIF8" {
+        let file = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+        let decoder = GifDecoder::new(BufReader::new(file)).map_err(|e| format!("GIF не прочитался: {e}"))?;
+        let (mut chosen, mut total) = (None, 0u32);
+        for (i, f) in decoder.into_frames().enumerate() {
+            let Ok(f) = f else { break };
+            total = i as u32 + 1;
+            if i as u32 <= frame {
+                chosen = Some(DynamicImage::ImageRgba8(f.into_buffer()));
+            } else if !count {
+                break;
+            }
+        }
+        (chosen.ok_or("в GIF нет кадров")?, if count { total } else { 0 })
+    } else {
+        (image::open(&path).map_err(|e| format!("не получилось прочитать картинку: {e}"))?, 0)
     };
     let img = img.resize(1024, 1024, FilterType::Triangle);
-    Ok(([img.width() as usize, img.height() as usize], img.to_rgba8().into_raw()))
+    Ok(Preview { size: [img.width() as usize, img.height() as usize], rgba: img.to_rgba8().into_raw(), frames })
 }
 
 pub fn decode(kind: Kind, path: &Path, crop: Crop) -> Result<Decoded, String> {
@@ -164,6 +200,18 @@ pub fn decode(kind: Kind, path: &Path, crop: Crop) -> Result<Decoded, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         let decoder = GifDecoder::new(BufReader::new(file)).map_err(|e| format!("GIF не прочитался: {e}"))?;
         let mut frames = decoder.into_frames();
+        if let Some(n) = crop.frame {
+            // Остановленный GIF: берём выбранный кадр (или последний, если столько кадров нет).
+            let mut chosen = None;
+            for (i, f) in frames.enumerate() {
+                chosen = Some(f.map_err(|e| format!("кадр GIF не прочитался: {e}"))?);
+                if i as u32 >= n {
+                    break;
+                }
+            }
+            let img = DynamicImage::ImageRgba8(chosen.ok_or("в GIF нет кадров")?.into_buffer());
+            return Ok(Decoded { size: [anim.0 as usize, anim.1 as usize], first: fit(&img, anim, crop), animation: None });
+        }
         if let Some(first) = frames.next() {
             let first = first.map_err(|e| format!("кадр GIF не прочитался: {e}"))?;
             let first = DynamicImage::ImageRgba8(first.into_buffer());
@@ -271,7 +319,7 @@ impl Media {
                     }
                     // Время отсчитывается от запланированного момента, а не от «сейчас», чтобы не копились сбои.
                     let base = if now.saturating_duration_since(self.next_at) > Duration::from_millis(250) { now } else { self.next_at.max(now - Duration::from_millis(20)) };
-                    self.next_at = base + frame.delay;
+                    self.next_at = base + frame.delay.div_f32(gif_speed());
                 }
                 Err(TryRecvError::Empty) => {
                     // Поток ещё не успел: заглянем чуть позже.
@@ -321,9 +369,9 @@ mod tests {
     fn crop_zoom_and_focus_move_the_window() {
         let full = crop_uv(2.0, 2.0, Crop::default());
         assert!((full.width() - 1.0).abs() < 1e-6);
-        let zoomed = crop_uv(2.0, 2.0, Crop { x: 1.0, y: 0.0, zoom: 2.0 });
+        let zoomed = crop_uv(2.0, 2.0, Crop { x: 1.0, y: 0.0, zoom: 2.0, frame: None });
         assert!((zoomed.max.x - 1.0).abs() < 1e-6 && zoomed.min.y.abs() < 1e-6 && (zoomed.width() - 0.5).abs() < 1e-6);
-        let wide = crop_uv(4.0, 1.0, Crop { x: 0.0, y: 0.5, zoom: 1.0 });
+        let wide = crop_uv(4.0, 1.0, Crop { x: 0.0, y: 0.5, zoom: 1.0, frame: None });
         assert!(wide.min.x.abs() < 1e-6 && (wide.width() - 0.25).abs() < 1e-6);
     }
 
@@ -358,6 +406,10 @@ mod tests {
             let frame = rx.recv_timeout(Duration::from_secs(5)).unwrap();
             assert_eq!(frame.rgba.len(), 192 * 192 * 4);
         }
+        // Остановленный GIF: один кадр без анимации, и кадр именно выбранный.
+        let still = decode(Kind::Avatar, &gif, Crop { frame: Some(3), ..Crop::default() }).unwrap();
+        assert!(still.animation.is_none());
+        assert_eq!(still.first[0], 120);
         assert!(decode(Kind::Avatar, &dir.join("missing.gif"), Crop::default()).is_err());
         std::fs::remove_dir_all(dir).ok();
     }

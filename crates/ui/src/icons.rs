@@ -45,13 +45,9 @@ fn icon_roots() -> Vec<PathBuf> {
 }
 
 /// Какой встроенный набор подходит стилю.
-pub fn set_for(style_id: &str) -> (&'static str, &'static str) {
-    match style_id {
-        "sunset" | "hybrid" => ("ph-fill", "Phosphor, заливка"),
-        "neon" => ("ph-bold", "Phosphor, жирный"),
-        "ocean" => ("ph-regular", "Phosphor, обычный"),
-        _ => ("lucide", "Lucide, тонкий контур"),
-    }
+pub fn set_for(_style_id: &str) -> (&'static str, &'static str) {
+    // Во всех стилях значки одинаковые: тонкий контур, как в основном фиолетовом стиле.
+    ("lucide", "Lucide, тонкий контур")
 }
 
 /// Загружает значки стиля. Сначала свои файлы `icons\<стиль>\<имя>.png`, затем

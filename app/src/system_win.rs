@@ -1,6 +1,8 @@
 //! Глобальные сочетания клавиш для Windows.
 
 use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use eframe::egui;
@@ -24,6 +26,8 @@ const KEYS: [(i32, u32); 6] = [
 
 /// Поток с циклом сообщений Windows: клавиши ловятся, даже когда окно свёрнуто.
 pub struct Hotkeys {
+    /// Сбрасывается при выключении: даже если поток задержится, сочетания уже не сработают.
+    enabled: Arc<AtomicBool>,
     thread_id: u32,
     handle: Option<JoinHandle<()>>,
 }
@@ -31,6 +35,8 @@ pub struct Hotkeys {
 impl Hotkeys {
     pub fn start(player: PlayerHandle, window: Sender<WindowCommand>, ctx: egui::Context) -> Option<Self> {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<u32>();
+        let enabled = Arc::new(AtomicBool::new(true));
+        let flag = enabled.clone();
         let handle = std::thread::Builder::new()
             .name("hotkeys".into())
             .spawn(move || {
@@ -50,7 +56,7 @@ impl Hotkeys {
                     }
                     let mut msg: MSG = std::mem::zeroed();
                     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
-                        if msg.message != WM_HOTKEY {
+                        if msg.message != WM_HOTKEY || !flag.load(Ordering::SeqCst) {
                             continue;
                         }
                         match msg.wParam as i32 {
@@ -73,7 +79,7 @@ impl Hotkeys {
             })
             .ok()?;
         let thread_id = ready_rx.recv_timeout(std::time::Duration::from_secs(2)).ok()?;
-        Some(Self { thread_id, handle: Some(handle) })
+        Some(Self { enabled, thread_id, handle: Some(handle) })
     }
 }
 
@@ -84,9 +90,15 @@ fn volume(player: &PlayerHandle, delta: f32) {
 
 impl Drop for Hotkeys {
     fn drop(&mut self) {
-        // SAFETY: сообщение отправляется потоку, который мы сами создали.
-        unsafe {
-            PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
+        self.enabled.store(false, Ordering::SeqCst);
+        // SAFETY: сообщение отправляется потоку, который мы сами создали. Если очередь потока ещё
+        // не создана, отправка не удаётся, поэтому пробуем несколько раз.
+        for _ in 0..50 {
+            let sent = unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0) };
+            if sent != 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
