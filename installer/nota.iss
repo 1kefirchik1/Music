@@ -3,7 +3,7 @@
 ; ASCII only on purpose: Russian wizard texts come from Russian.isl.
 
 #ifndef AppVersion
-  #define AppVersion "0.4.0"
+  #define AppVersion "1.0.0"
 #endif
 #define AppName "Nota"
 #define AppExe "nota.exe"
