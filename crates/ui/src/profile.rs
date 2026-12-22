@@ -44,6 +44,10 @@ pub(crate) struct ProfileState {
 
 pub(crate) struct CropDialog {
     kind: Kind,
+    /// Имя файла в папке профиля.
+    name: String,
+    /// Картинка только что выбрана и ещё не поставлена.
+    pending: bool,
     crop: Crop,
     preview: Option<(egui::TextureHandle, f32)>,
     frame: u32,
@@ -123,13 +127,15 @@ impl NotaApp {
     pub(crate) fn on_media(&mut self, kind: Kind, user: bool, result: Result<(String, Decoded), String>) {
         match result {
             Ok((name, decoded)) => {
-                let media = Media::new(&self.ctx, kind, decoded);
-                *self.profile.slot(kind) = Slot::Ready(media);
                 if user {
-                    *self.saved_name(kind) = Some(name);
-                    self.settings.crops[kind.index()] = Crop::default();
-                    self.settings_dirty();
-                    self.open_crop(kind);
+                    // Картинка пока только выбрана: ставится после «Готово», «Отмена» её сбросит.
+                    if matches!(self.profile.slot(kind), Slot::Loading) {
+                        *self.profile.slot(kind) = Slot::Empty;
+                    }
+                    self.open_crop(kind, name, true, Crop::default());
+                } else {
+                    let media = Media::new(&self.ctx, kind, decoded);
+                    *self.profile.slot(kind) = Slot::Ready(media);
                 }
             }
             Err(text) => {
@@ -144,11 +150,17 @@ impl NotaApp {
         }
     }
 
+    /// Положение уже поставленной картинки.
+    pub(crate) fn edit_media(&mut self, kind: Kind) {
+        if let Some(name) = self.saved_name(kind).clone() {
+            let crop = self.settings.crops[kind.index()];
+            self.open_crop(kind, name, false, crop);
+        }
+    }
+
     /// Открывает окно, где можно сдвинуть и приблизить картинку.
-    pub(crate) fn open_crop(&mut self, kind: Kind) {
-        let Some(name) = self.saved_name(kind).clone() else { return };
-        let crop = self.settings.crops[kind.index()];
-        self.profile.crop = Some(CropDialog { kind, crop, preview: None, frame: crop.frame.unwrap_or(0), frames: 0, frozen: crop.frame.is_some() });
+    pub(crate) fn open_crop(&mut self, kind: Kind, name: String, pending: bool, crop: Crop) {
+        self.profile.crop = Some(CropDialog { kind, name: name.clone(), pending, crop, preview: None, frame: crop.frame.unwrap_or(0), frames: 0, frozen: crop.frame.is_some() });
         let em = self.emitter();
         let frame = crop.frame.unwrap_or(0);
         std::thread::spawn(move || em.send(Msg::CropPreview(kind, media::preview(&name, frame, true))));
@@ -274,7 +286,7 @@ impl NotaApp {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             cancel = true;
         }
-        if let (Some(frame), Some(name)) = (reload_frame, self.saved_name(kind).clone()) {
+        if let (Some(frame), Some(name)) = (reload_frame, self.profile.crop.as_ref().map(|d| d.name.clone())) {
             let em = self.emitter();
             std::thread::spawn(move || em.send(Msg::CropPreview(kind, media::preview(&name, frame, false))));
         }
@@ -282,13 +294,27 @@ impl NotaApp {
         if apply {
             let mut crop = dialog.crop;
             crop.frame = dialog.frozen.then_some(dialog.frame);
+            let (name, pending) = (dialog.name.clone(), dialog.pending);
             self.profile.crop = None;
-            if self.settings.crops[kind.index()] != crop {
-                self.settings.crops[kind.index()] = crop;
-                self.settings_dirty();
-                self.reload_media(kind, crop);
-            }
+            let name = if pending {
+                match media::commit_pending(kind, &name) {
+                    Ok(name) => name,
+                    Err(text) => {
+                        self.toast(format!("Не получилось поставить картинку: {text}"), true);
+                        return;
+                    }
+                }
+            } else {
+                name
+            };
+            *self.saved_name(kind) = Some(name);
+            self.settings.crops[kind.index()] = crop;
+            self.settings_dirty();
+            self.reload_media(kind, crop);
         } else if cancel {
+            if dialog.pending {
+                media::discard_pending(kind);
+            }
             self.profile.crop = None;
         }
     }
@@ -401,6 +427,8 @@ impl NotaApp {
         let account = self.account.clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             crate::views::page_margin(ui, |ui| {
+                // Отступ сверху: баннер не должен уходить под кнопки окна.
+                ui.add_space(16.0);
                 let width = ui.available_width();
                 // Баннер.
                 let (banner, _) = ui.allocate_exact_size(vec2(width, BANNER_H), Sense::hover());

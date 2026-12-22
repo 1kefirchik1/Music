@@ -43,7 +43,7 @@ impl NotaApp {
                 return;
             };
             // Текст по вертикали посередине обложки.
-            ui.allocate_ui_with_layout(vec2(text_w, 60.0), Layout::top_down(Align::Min).with_main_justify(false).with_cross_justify(false), |ui| {
+            let block = ui.allocate_ui_with_layout(vec2(text_w, 60.0), Layout::top_down(Align::Min).with_main_justify(false).with_cross_justify(false), |ui| {
                 ui.set_width(text_w);
                 ui.spacing_mut().item_spacing.y = 3.0;
                 let used: f32 = 15.0 * 1.3 + 3.0 + 13.0 * 1.3;
@@ -55,6 +55,22 @@ impl NotaApp {
                 ui.add(egui::Label::new(RichText::new(title).size(15.0).color(theme::text())).truncate());
                 if let Some(artist) = crate::list::artist_links_inline(ui, &track.artists, egui::FontId::proportional(13.0), theme::text_weak(), text_w) {
                     self.actions.push(crate::list::open_artist_action(artist));
+                }
+            });
+            // Правая кнопка мыши по названию: скопировать название или ссылку.
+            ui.interact(block.response.rect, ui.scope_id().with("bar-copy"), Sense::click()).context_menu(|ui| {
+                let artists = track.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+                if ui.button("Копировать название").clicked() {
+                    ui.ctx().copy_text(if artists.is_empty() { track.title.clone() } else { format!("{artists} — {}", track.title) });
+                    ui.close();
+                }
+                if ui.button("Копировать ссылку").clicked() {
+                    let link = match &track.album {
+                        Some(album) => format!("https://music.yandex.ru/album/{}/track/{}", album.id, track.id),
+                        None => format!("https://music.yandex.ru/track/{}", track.id),
+                    };
+                    ui.ctx().copy_text(link);
+                    ui.close();
                 }
             });
             let liked = self.liked_ids.contains(&track.id);

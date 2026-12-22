@@ -825,7 +825,7 @@ impl NotaApp {
             }
             Action::PickImage(kind) => self.pick_media(kind),
             Action::ClearImage(kind) => self.clear_media(kind),
-            Action::EditImage(kind) => self.open_crop(kind),
+            Action::EditImage(kind) => self.edit_media(kind),
             Action::ReloadIcons => {
                 self.reload_icons();
                 self.toast("Значки перечитаны", false);

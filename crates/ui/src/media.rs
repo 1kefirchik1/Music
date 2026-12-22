@@ -130,9 +130,28 @@ pub fn import(kind: Kind, src: &Path) -> Result<String, String> {
     }
     let dir = profile_dir().ok_or("не найдена папка настроек")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("папка профиля не создалась: {e}"))?;
-    remove_files(kind);
-    let name = format!("{}.{ext}", kind.stem());
+    // Новая картинка лежит рядом под временным именем: прежняя остаётся, пока не нажато «Готово».
+    discard_pending(kind);
+    let name = format!("{}-new.{ext}", kind.stem());
     std::fs::copy(src, dir.join(&name)).map_err(|e| format!("файл не скопировался: {e}"))?;
+    Ok(name)
+}
+
+/// Удаляет выбранную, но не подтверждённую картинку.
+pub fn discard_pending(kind: Kind) {
+    let Some(dir) = profile_dir() else { return };
+    for ext in EXTENSIONS {
+        let _ = std::fs::remove_file(dir.join(format!("{}-new.{ext}", kind.stem())));
+    }
+}
+
+/// Делает выбранную картинку основной вместо прежней. Возвращает её новое имя.
+pub fn commit_pending(kind: Kind, pending: &str) -> Result<String, String> {
+    let dir = profile_dir().ok_or("не найдена папка настроек")?;
+    let ext = Path::new(pending).extension().and_then(|e| e.to_str()).ok_or("у файла нет расширения")?;
+    let name = format!("{}.{ext}", kind.stem());
+    remove_files(kind);
+    std::fs::rename(dir.join(pending), dir.join(&name)).map_err(|e| format!("файл не переименовался: {e}"))?;
     Ok(name)
 }
 

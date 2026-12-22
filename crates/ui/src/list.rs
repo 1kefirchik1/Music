@@ -317,6 +317,20 @@ fn track_row(ui: &mut Ui, lc: &mut ListCtx, tracks: &Arc<Vec<Track>>, index: usi
             lc.actions.push(Action::WaveFromTrack(Box::new(track.clone())));
             ui.close();
         }
+        if ui.button("Копировать название").clicked() {
+            let artists = track.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
+            let text = if artists.is_empty() { track.title.clone() } else { format!("{artists} — {}", track.title) };
+            ui.ctx().copy_text(text);
+            ui.close();
+        }
+        if ui.button("Копировать ссылку").clicked() {
+            let link = match &track.album {
+                Some(album) => format!("https://music.yandex.ru/album/{}/track/{}", album.id, track.id),
+                None => format!("https://music.yandex.ru/track/{}", track.id),
+            };
+            ui.ctx().copy_text(link);
+            ui.close();
+        }
         if let Some(album) = &track.album {
             if ui.button("Открыть альбом").clicked() {
                 lc.actions.push(Action::OpenAlbum { id: album.id.clone(), title: album.title.clone(), cover: track.cover.clone() });
