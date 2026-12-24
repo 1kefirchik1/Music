@@ -1,0 +1,18 @@
+[package]
+name = "ym-player"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ym-api.workspace = true
+ym-cache.workspace = true
+fastrand.workspace = true
+reqwest.workspace = true
+rodio.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tokio = { workspace = true, features = ["net", "io-util"] }

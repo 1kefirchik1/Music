@@ -1,0 +1,42 @@
+[package]
+name = "ym-client"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "nota"
+path = "src/main.rs"
+
+[features]
+# Демо-режим с выдуманными треками (NOTA_DEMO=1) и в выпускной сборке; для проверок.
+demo = []
+
+[dependencies]
+ym-api.workspace = true
+ym-auth.workspace = true
+ym-cache.workspace = true
+ym-player.workspace = true
+ym-ui.workspace = true
+anyhow.workspace = true
+eframe.workspace = true
+reqwest.workspace = true
+# net и io-util нужны демо-серверу в отладочной сборке.
+tokio = { workspace = true, features = ["net", "io-util"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+# Нужны только для демо-режима в отладочной сборке.
+async-trait.workspace = true
+image.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+rfd = { version = "0.18", default-features = false }
+souvlaki = "0.9"
+tray-icon = { version = "0.28", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+embed-resource = "3"
